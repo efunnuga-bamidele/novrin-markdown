@@ -44,6 +44,8 @@ struct Kept: Codable, Equatable {
     /// The clipboard; a demo has its own.
     @ObservationIgnored var board = NSPasteboard.general
     @ObservationIgnored var saveDelay = 1.0
+    /// Safety copies being written or removed, also those of tabs that are closed already.
+    @ObservationIgnored var copying = 0
     /// Opens a web address or a file in another app. A demo only notes it.
     @ObservationIgnored var openOutside: (URL) -> Void = { NSWorkspace.shared.open($0) }
     @ObservationIgnored var showInFinder: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }

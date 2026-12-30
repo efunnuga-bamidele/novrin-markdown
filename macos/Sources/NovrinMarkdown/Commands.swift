@@ -222,7 +222,7 @@ import MarkdownCore
         case .higher: edit(d) { Writing.indent($0, $1, back: true) }
         case .table:
             guard let d else { return }
-            let r = d.editor.selectedRange(), line = d.text.paragraphRange(for: NSRange(location: r.location, length: 0)), e = d.lineEnd.rawValue
+            let r = d.editor.selectedRange(), w = Writing.bounds(d.text, at: r.location), line = NSRange(location: w.start, length: w.next - w.start), e = d.lineEnd.rawValue
             // On a line of its own, with room above it
             let isFree = d.text.substring(with: line).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, at = isFree ? line.location : NSMaxRange(line), before = isFree ? "" : (d.text.substring(with: line).last?.isNewline == true ? e : e + e)
             let t = TableWork.new(columns: 3, rows: 2, end: d.lineEnd), n = at + before.utf16.count + 2

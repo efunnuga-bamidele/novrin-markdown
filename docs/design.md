@@ -22,6 +22,7 @@ These come before every feature. When a rule and a feature disagree, the feature
 - **Character sets**: UTF-8 with or without a mark; UTF-16 and UTF-32 with a mark; otherwise Windows Latin, or Latin 1 when the file has bytes that Windows Latin does not know. A file with zero bytes is not a text. A file that is mostly good UTF-8 with broken places is shown for reading only.
 - **Line ends** are kept as they are. A new line gets the kind the file uses most.
 - When a sign is written that the old character set does not have, the app asks before it saves the file as UTF-8.
+- **Lines** end at LF, CR and CRLF, and nowhere else, as the rules of Markdown say. macOS also ends them at signs like U+2028; the app does not, or tables with such signs would be torn apart.
 - **Limits**: 50 MB. A file in which one line is longer than 200,000 signs is opened for reading only, because macOS lays out such lines too slowly to write in them.
 
 **Known and left**

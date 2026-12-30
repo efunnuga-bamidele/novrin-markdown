@@ -40,9 +40,7 @@ public struct TableWork {
             out.append(base + r.range.lowerBound..<l.end)
             if n == 0 {
                 // The line of dashes is no row of its own
-                var a = 0, e = 0, c = 0
-                s.getLineStart(&a, end: &e, contentsEnd: &c, for: NSRange(location: l.end, length: 0))
-                let d = Writing.line(s, at: e), u = Array(d.text.utf16)
+                let d = Writing.line(s, at: Writing.bounds(s, at: l.end).next), u = Array(d.text.utf16)
                 // Behind quotes and spaces: dashes, colons and bars from here to the end
                 var k = u.count
                 while k > 0, [45, 58, 124, 32, 9].contains(u[k - 1]) { k -= 1 }

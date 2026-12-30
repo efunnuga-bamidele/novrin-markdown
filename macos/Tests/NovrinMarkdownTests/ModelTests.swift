@@ -245,6 +245,16 @@ import Testing
         let z = try await b.open(zero)
         #expect(z.all == t)
     }
+    /// Quitting waits for this count, so that a text given up does not come back at the next start.
+    @Test func closedTabsAreCounted() async throws {
+        let b = Bench(), d = b.model.newTab()
+        b.write(d, "gone")
+        await b.until { d.isSafe }
+        b.model.ask = { _ in .drop }
+        #expect(await b.model.close(d) && b.model.desk.copying > 0)
+        await b.until { b.model.desk.copying == 0 }
+        #expect(((try? FileManager.default.subpathsOfDirectory(atPath: b.root.appendingPathComponent("data/Safety copies").path)) ?? []).allSatisfy { !$0.hasSuffix("novrinsafety") })
+    }
     /// A tab closed while its long text is still read gives no export, and nothing falls over.
     @Test func closedDuringExport() async throws {
         let b = Bench(), d = try await b.open(b.file("long.md", Demo.long(700_000)))

@@ -8,7 +8,7 @@ import NovrinUI
     private(set) var model: MarkdownModel!
     private(set) var window: NSWindow!
     private var waiting: [URL] = []
-    private var isReady = false, isQuitting = false
+    private var isReady = false, isQuitting = false, hasWaited = false
     private let recentMenu = NSMenu(title: "Open Recent")
     private var looks: NSKeyValueObservation?
 
@@ -57,15 +57,18 @@ import NovrinUI
     /// The red button closes the app, as there is only this window.
     func windowShouldClose(_ sender: NSWindow) -> Bool { NSApp.terminate(nil); return false }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let model, !model.docs.isEmpty else { return .terminateNow }
+        guard let model else { return .terminateNow }
         // Without open work nothing may hold up logging out
         model.docs.forEach { $0.editor.finish() }
-        if model.docs.allSatisfy(\.isDone) { return .terminateNow }
+        if model.docs.allSatisfy(\.isDone), model.desk.copying == 0 || hasWaited { return .terminateNow }
         guard !isQuitting else { return .terminateCancel }
         isQuitting = true
         // Not terminateLater: that would stop the window's own questions from being drawn on some systems
         Task {
             let isFine = await model.readyToQuit()
+            // A copy that is not wanted any more must be gone, or it would come back at the next start
+            for _ in 0..<150 where isFine && model.desk.copying > 0 { try? await Task.sleep(for: .milliseconds(20)) }
+            hasWaited = isFine
             isQuitting = false
             if isFine { model.docs = []; NSApp.terminate(nil) }
         }

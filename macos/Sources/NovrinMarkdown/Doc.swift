@@ -186,10 +186,10 @@ import Observation
     /// Puts the text into the safety copy when it is newer.
     func copyNow() {
         guard isChanged, !isGone, safeRevision != revision, let box = desk.safety else { return }
-        copying += 1
+        desk.copying += 1
         let u = all, r = revision, copy = SafetyCopy(file: file, stamp: stamp, title: title, letters: letters, lineEnd: lineEnd), id = id.uuidString, before = copies
         copies = Task {
-            defer { copying -= 1 }
+            defer { desk.copying -= 1 }
             await before?.value
             guard !isGone else { return }
             do {
@@ -202,12 +202,11 @@ import Observation
     private func dropCopy() {
         guard let box = desk.safety else { return }
         let id = id.uuidString, before = copies
-        copying += 1
-        copies = Task { await before?.value; await apart { box.remove(id) }; copying -= 1 }
+        desk.copying += 1
+        copies = Task { await before?.value; await apart { box.remove(id) }; desk.copying -= 1 }
     }
-    @ObservationIgnored private var copying = 0
-    /// Nothing is lost or left behind when the app goes now.
-    var isDone: Bool { !isChanged && !isSaving && copying == 0 }
+    /// Nothing is lost when the app goes now.
+    var isDone: Bool { !isChanged && !isSaving }
     var isSafe: Bool { !isChanged || safeRevision == revision }
     func copiesDone() async { await copies?.value }
 

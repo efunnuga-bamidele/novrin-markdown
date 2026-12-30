@@ -58,11 +58,34 @@ public enum Writing {
         return h
     }
 
+    /// The line in which a place lies: where it begins, where its end begins, and where the next one begins.
+    /// Not macOS's own way: that ends lines at signs like U+2028, too, where Markdown goes on in the same line.
+    public static func bounds(_ s: NSString, at place: Int) -> (start: Int, end: Int, next: Int) {
+        let most = 512
+        var p = max(0, min(place, s.length)), u = [UInt16](repeating: 0, count: most)
+        // Between the two halves of a line end one is still in the line before
+        if p > 0, p < s.length, s.character(at: p) == 10, s.character(at: p - 1) == 13 { p -= 1 }
+        var a = p
+        back: while a > 0 {
+            let n = min(most, a)
+            s.getCharacters(&u, range: NSRange(location: a - n, length: n))
+            for k in stride(from: n - 1, through: 0, by: -1) where u[k] == 10 || u[k] == 13 { a = a - n + k + 1; break back }
+            a -= n
+        }
+        var e = p
+        ahead: while e < s.length {
+            let n = min(most, s.length - e)
+            s.getCharacters(&u, range: NSRange(location: e, length: n))
+            for k in 0..<n where u[k] == 10 || u[k] == 13 { e += k; break ahead }
+            e += n
+        }
+        guard e < s.length else { return (a, e, e) }
+        return (a, e, s.character(at: e) == 13 && e + 1 < s.length && s.character(at: e + 1) == 10 ? e + 2 : e + 1)
+    }
     /// A line without its end, where it begins, and where its end begins.
     static func line(_ s: NSString, at place: Int) -> (text: String, start: Int, end: Int) {
-        var a = 0, b = 0, c = 0
-        s.getLineStart(&a, end: &b, contentsEnd: &c, for: NSRange(location: min(place, s.length), length: 0))
-        return (s.substring(with: NSRange(location: a, length: c - a)), a, c)
+        let b = bounds(s, at: place)
+        return (s.substring(with: NSRange(location: b.start, length: b.end - b.start)), b.start, b.end)
     }
     /// All lines the selection touches. An end at the very start of a line does not count.
     static func lines(_ s: NSString, _ r: Range<Int>) -> [(text: String, start: Int, end: Int)] {
@@ -70,8 +93,7 @@ public enum Writing {
         while true {
             let l = line(s, at: k)
             out.append(l)
-            var a = 0, b = 0, c = 0
-            s.getLineStart(&a, end: &b, contentsEnd: &c, for: NSRange(location: l.end, length: 0))
+            let b = bounds(s, at: l.end).next
             if b <= l.end || b >= r.upperBound || b >= s.length { break }
             k = b
         }
@@ -147,37 +169,53 @@ public enum Writing {
                 return l.hasPrefix("\t") ? String(l.dropFirst()) : String(l.dropFirst(l.prefix(4).prefix { $0 == " " }.count))
             }
         }
-        let own = width(first.indent)
+        let own = width(first.indent), depth = first.quote.utf16.count { $0 == 62 }
+        // The quote in which the list lies, and the spaces behind it. A deeper quote is what stands in the point.
+        func parts(_ l: String) -> (quote: String, spaces: String, rest: String) {
+            let u = Array(l.utf16), h = head(l)
+            var k = 0
+            if h.quote.utf16.count(where: { $0 == 62 }) > depth {
+                var n = 0
+                while n < depth { if u[k] == 62 { n += 1 }; k += 1 }
+                if depth > 0, k < u.count, u[k] == 32 { k += 1 }
+            } else { k = h.quote.utf16.count }
+            var e = k
+            while e < u.count, u[e] == 32 || u[e] == 9 { e += 1 }
+            func piece(_ r: Range<Int>) -> String { String(decoding: u[r], as: UTF16.self) }
+            return (piece(0..<k), piece(k..<e), piece(e..<u.count))
+        }
         // What lies in the last point goes along
         var next = s.length
-        func after(_ e: Int) -> Int { var a = 0, b = 0, c = 0; s.getLineStart(&a, end: &b, contentsEnd: &c, for: NSRange(location: e, length: 0)); return b }
+        func after(_ e: Int) -> Int { bounds(s, at: e).next }
         next = after(all.last!.end)
         var blank: [(String, Int, Int)] = []
         while next < s.length, all.count < 20_000 {
-            let l = line(s, at: next), h = head(l.text)
-            if isBlank(l.text) { blank.append(l) } else if width(h.indent) > own { all += blank; blank = []; all.append(l) } else { break }
+            let l = line(s, at: next), h = parts(l.text)
+            if h.rest.isEmpty { blank.append(l) } else if width(h.spaces) > own { all += blank; blank = []; all.append(l) } else { break }
             let n = after(l.end)
             if n <= l.end { break }
             next = n
         }
         var to: Int?
         for l in above(s, all[0].start) {
-            let x = head(l), w = width(x.indent)
-            if x.marker != nil {
+            let x = head(l), p = parts(l), w = width(p.spaces)
+            if x.marker != nil, !p.rest.hasPrefix(">") {
                 if back { if w < own { to = w; break } } else if w <= own { to = x.inner; break } else { continue }
-            } else if !isBlank(l), w == 0 { break }
+            } else if !p.rest.isEmpty, w == 0 { break }
         }
         if back, to == nil, own > 0 { to = 0 }
         guard let to, to != own else { return nil }
         let by = to - own
         return change(s, r, all) { l in
-            if isBlank(l) { return l }
-            let h = head(l), rest = String(decoding: Array(l.utf16).dropFirst((h.quote + h.indent).utf16.count), as: UTF16.self)
-            return h.quote + String(repeating: " ", count: max(0, width(h.indent) + by)) + rest
+            let h = parts(l)
+            return h.rest.isEmpty ? l : h.quote + String(repeating: " ", count: max(0, width(h.spaces) + by)) + h.rest
         }
     }
     /// Changes whole lines and keeps the selection on the same words.
     private static func change(_ s: NSString, _ r: Range<Int>, _ all: [(text: String, start: Int, end: Int)], _ f: (String) -> String) -> Edit? {
+        // Between the two halves of a line end is at the end of the line
+        func whole(_ k: Int) -> Int { k > 0 && k < s.length && s.character(at: k) == 10 && s.character(at: k - 1) == 13 ? k - 1 : k }
+        let r = whole(r.lowerBound)..<whole(r.upperBound)
         var out = "", from = all[0].start, a = r.lowerBound, b = r.upperBound, shift = 0
         let start = from
         var isSame = true
@@ -249,7 +287,9 @@ public enum Writing {
         var a = place, b = place
         while a > 0, place - a < 1_000, isPart(a - 1) { a -= 1 }
         while b < s.length, b - place < 1_000, isPart(b) { b += 1 }
-        return a..<b
+        // The limit may lie in the middle of a sign, and signs are joined of several
+        let r = a < b ? s.rangeOfComposedCharacterSequences(for: NSRange(a..<b)) : NSRange(a..<b)
+        return r.lowerBound..<r.upperBound
     }
 
     // MARK: Links and pictures
@@ -302,9 +342,10 @@ public enum Writing {
         return change(s, r, all) { l in
             if kind == .quote {
                 if !isOn { return "> " + l }
-                guard let k = l.firstIndex(of: ">") else { return l }
-                let rest = l[l.index(after: k)...]
-                return String(rest.hasPrefix(" ") ? rest.dropFirst() : rest)
+                // Sign by sign: `>` with an accent on it would not be found as a letter
+                let u = Array(l.utf16)
+                guard let k = u.firstIndex(where: { $0 != 32 && $0 != 9 }), u[k] == 62 else { return l }
+                return String(decoding: u[(k + 1 < u.count && u[k + 1] == 32 ? k + 2 : k + 1)...], as: UTF16.self)
             }
             if isBlank(l), !full.isEmpty { return l }
             let h = head(l), words = String(decoding: Array(l.utf16).dropFirst(h.length), as: UTF16.self)

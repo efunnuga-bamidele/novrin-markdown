@@ -65,6 +65,10 @@ private func check(_ from: String, _ to: String, _ f: (NSString, Range<Int>) -> 
         tab("- a‸", "nil", back: true)
         tab("  - a‸", "- a‸", back: true)
         tab("> - a\n> - b‸", "> - a\n>   - b‸")
+        tab("- a\n- b‸\n  > c\n  >\n  > d\n- e", "- a\n  - b‸\n    > c\n    >\n    > d\n- e")
+        tab("> - a\n> - b‸\n>   > c\n> - d", "> - a\n>   - b‸\n>     > c\n> - d")
+        tab("- a\n  - b‸\n    > c", "- a\n- b‸\n  > c", back: true)
+        tab("- a\n- b‸\n> c", "- a\n  - b‸\n> c")
         tab("a‸b", "a\t‸b")
         tab("‸a\nb‸", "\t‸a\n\tb‸")
         tab("\t‸a\n    b‸", "‸a\nb‸", back: true)
@@ -121,10 +125,37 @@ private func check(_ from: String, _ to: String, _ f: (NSString, Range<Int>) -> 
         check("> ‸a\n> \n> b‸", "‸a\n\nb‸") { Writing.lines($0, $1, as: .quote) }
         check("- [ ] a‸", "- [x] a‸") { Writing.tick($0, at: 2, select: $1) }
     }
+    /// `>` with a mark on it is one sign for the eye, but still a quote.
+    @Test func strangeQuotes() {
+        #expect(Writing.lines(">\u{301}one two > three", 0..<0, as: .quote)?.applied(to: ">\u{301}one two > three") == "\u{301}one two > three")
+        #expect(Writing.lines("> \u{200D}a > b", 0..<0, as: .quote).map { Array($0.applied(to: "> \u{200D}a > b").utf16) } == Array("\u{200D}a > b".utf16))
+    }
+    /// A word that is too long is cut between signs, never in one.
+    @Test func longWords() {
+        for (long, name) in [(String(repeating: "😀", count: 700), "pairs"), ("b" + String(repeating: "😀", count: 700), "odd"), (String(repeating: "👨‍👩‍👧", count: 3), "joined")] {
+            let t = long + "a" + long, s = t as NSString, at = long.utf16.count + 1
+            for e in [Writing.wrap(s, at..<at, "**"), Writing.wrap(s, at..<at, "`"), Writing.link(s, at..<at)] {
+                let out = e!.applied(to: t)
+                #expect(isWhole(Array(out.utf16)) && out.filter { !"*`[]()".contains($0) } == t, "\(name)")
+            }
+        }
+    }
+    /// A selection that begins between the two halves of a line end stays out of other signs.
+    @Test func betweenLineEnds() {
+        let t = "😀\r\nb", e = Writing.heading(t as NSString, 3..<3, level: 1)!
+        #expect(e.applied(to: t) == "# 😀\r\nb" && e.select == 4..<4, "\(e)")
+    }
+    /// Lines end where the parser ends them, and nowhere else.
+    @Test func linesAreTheParsersLines() {
+        for sign in ["\u{2028}", "\u{2029}", "\u{85}", "\u{B}", "\u{C}"] {
+            let t = "- a\(sign)b\n- c"
+            #expect(Writing.lines(t as NSString, 0..<t.utf16.count, as: .numbers)?.applied(to: t) == "1. a\(sign)b\n2. c")
+        }
+    }
     /// Nothing falls over, whatever the text, and only signs at the start of lines and around words change.
     @Test func anyText() {
         var dice = Dice(9)
-        let bits = ["- ", "1. ", "> ", "  ", "\t", "a", "b c", "\n", "\r\n", "\r", "**", "*", "`", "[ ] ", "|", "😀", "# ", "\n\n", "---", "ü"]
+        let bits = ["- ", "1. ", "> ", "  ", "\t", "a", "b c", "\n", "\r\n", "\r", "**", "*", "`", "[ ] ", "|", "😀", "# ", "\n\n", "---", "ü", "\u{2028}", "\u{85}", "\u{301}"]
         for _ in 0..<20_000 {
             let t = (0..<Int.random(in: 0...14, using: &dice)).map { _ in bits.randomElement(using: &dice)! }.joined(), s = t as NSString
             var a = Int.random(in: 0...s.length, using: &dice), b = Int.random(in: 0...s.length, using: &dice)
@@ -167,13 +198,14 @@ private func check(_ from: String, _ to: String, _ f: (NSString, Range<Int>) -> 
         run("|a|b‸|\n|-|-|", "| a   |   ‸b‸ |\n| --- | --: |", { $0.apply(.right) })
         run("|a|\n|-|\n|日本‸|", "| a    |\n| ---- |\n| ‸日本‸ |", { $0.aligned() })
         run("|a|\n|-|\n|b|\n|‸|\n\nx", "|a|\n|-|\n|b|\n‸\n\nx", { $0.isOnEmptyLast ? $0.left(.lf) : nil })
+        run("a | b\n--- | ---\nc\u{2028}d | e\nf | g‸\n", "| a   | b   |\n| --- | --- |\n| c\u{2028}d | e   |\n| f   | g   |\n| ‸    |     |\n", { $0.move(back: false) })
         run("|a‸|\n|-|", "nil", { $0.apply(.deleteRow) })
         #expect(html(TableWork.new(end: .lf)).contains("<table>"))
     }
     /// Lining up changes nothing but spaces, dashes and outer bars: the page looks the same, and doing it twice changes nothing more.
     @Test func sameTable() {
         var dice = Dice(3), seen = 0
-        let bits = ["a", "bb", " ", "|", "\\|", "`x|y`", "`", "**b**", "日", "😀", "\\", "ccc ddd", "", "e\u{301}", "<b>", "--", ":"]
+        let bits = ["a", "bb", " ", "|", "\\|", "`x|y`", "`", "**b**", "日", "😀", "\\", "ccc ddd", "", "e\u{301}", "<b>", "--", ":", "\u{2028}", "\u{2029}x", "\u{85}"]
         for _ in 0..<6_000 {
             let n = Int.random(in: 1...4, using: &dice), quote = ["", "", "> ", "- ", "  "].randomElement(using: &dice)!, more = quote == "- " ? "  " : quote
             func line() -> String { (0..<n).map { _ in (0..<Int.random(in: 0...3, using: &dice)).map { _ in bits.randomElement(using: &dice)! }.joined() }.joined(separator: "|") }
