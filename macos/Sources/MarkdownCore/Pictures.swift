@@ -33,10 +33,23 @@ public enum Pictures {
         return .outside(u)
     }
 
+    /// Many pictures together must not fill the memory either.
+    public final class Budget: @unchecked Sendable {
+        private let lock = NSLock()
+        private var left: Int
+        public init(_ bytes: Int = 600_000_000) { left = bytes }
+        /// Gives back what was taken when it does not fit.
+        public func take(_ bytes: Int) throws(Trouble) {
+            let fits = lock.withLock { () -> Bool in left -= bytes; if left < 0 { left += bytes; return false }; return true }
+            guard fits else { throw .refused("There are too many large pictures.") }
+        }
+    }
+
     public struct Loaded: @unchecked Sendable {
         public let image: CGImage
         /// In points.
         public let size: CGSize
+        public var bytes: Int { image.bytesPerRow * image.height }
     }
     private static let kinds: Set<String> = ["public.png", "public.jpeg", "com.compuserve.gif", "public.tiff", "com.microsoft.bmp", "public.heic", "public.heif", "org.webmproject.webp"]
 

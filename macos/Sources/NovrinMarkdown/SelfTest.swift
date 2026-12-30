@@ -60,6 +60,70 @@ import PDFKit
         await m.close(d)
     }
 
+    /// `NOVRIN_PARTS=speed`: how long keys take in long texts and with a large folder. Only numbers, no verdict: a busy Mac is slower.
+    private static func speed(_ app: AppDelegate, _ files: URL) async {
+        let m = app.model!, w = app.window!
+        func measure(_ name: String, _ d: Doc, _ places: [Int]) async {
+            var all: [Double] = [], longest = 0.0
+            // How long the main thread does not answer, whatever holds it up
+            let watch = Task { var last = Date(); while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(1)); let n = Date(); longest = max(longest, n.timeIntervalSince(last)); last = n } }
+            for p in places {
+                let at = d.text.paragraphRange(for: NSRange(location: p, length: 0)).location
+                d.editor.showPlace(at..<at)
+                await rest(0.4)
+                longest = 0
+                for c in "Words written here. " { let t = Date(); await pressNow(String(c), w); w.displayIfNeeded(); CATransaction.flush(); all.append(Date().timeIntervalSince(t) * 1_000); await rest(0.01) }
+                await press(36, "\r", in: w)
+            }
+            await rest(0.6)
+            watch.cancel()
+            all.sort()
+            print(String(format: "%@: middle %.1f ms, one in twenty over %.1f ms, longest %.1f ms; the window stood still for at most %.0f ms", name, all[all.count / 2], all[all.count * 95 / 100], all.last!, longest * 1_000)); fflush(stdout)
+        }
+        func open(_ n: String, _ s: String) async -> Doc? {
+            let u = files.appendingPathComponent(n)
+            try! s.write(to: u, atomically: true, encoding: .utf8)
+            let t = Date()
+            await m.open([u])
+            let shown = Date().timeIntervalSince(t)
+            guard let d = m.current else { return nil }
+            await d.caughtUp()
+            let read = Date().timeIntervalSince(t)
+            await d.page.caughtUp()
+            await rest(0.5)
+            w.makeFirstResponder(d.editor)
+            print(String(format: "%@ opened in %.2f s, coloured after %.2f s, preview after %.2f s", n, shown, read, Date().timeIntervalSince(t) - 0.5)); fflush(stdout)
+            return d
+        }
+        let only = ProcessInfo.processInfo.environment["NOVRIN_SPEED"] ?? ""
+        if only.isEmpty, let d = await open("small.md", Demo.text) { await measure("small", d, [40, 700]) }
+        for (n, s) in [("5 MB.md", Demo.long(5_000_000)), ("line 100 KB.md", String(repeating: "word and more ", count: 7_000)), ("one block 2 MB.md", String(repeating: "- a point in one long list with **some** words\n", count: 42_000)), ("code 1 MB.md", "```swift\n" + String(repeating: "let number = 12 // a remark\n", count: 37_000) + "```\n")] where only.isEmpty || only.split(separator: "|").contains(where: { n.hasPrefix($0) }) {
+            guard let d = await open(n, s) else { continue }
+            let k = d.storage.length
+            await measure(n, d, [100, k / 2, k - 50])
+            m.set { $0.mode = .write }
+            await measure(n + ", only the text", d, [k / 2])
+            m.set { $0.mode = .both }
+        }
+        // 10,000 files
+        guard only.isEmpty || only == "files" else { return }
+        let big = files.appendingPathComponent("big")
+        for a in 0..<100 { let f = big.appendingPathComponent("part \(a)"); try! FileManager.default.createDirectory(at: f, withIntermediateDirectories: true); for b in 0..<100 { FileManager.default.createFile(atPath: f.path + "/text \(b).md", contents: Data("# Text \(a) \(b)\n\nThe river and the garden.\n".utf8)) } }
+        var t = Date()
+        m.openFolder(big)
+        while m.folder == nil { await rest(0.005) }
+        print(String(format: "10,000 files listed in %.2f s", Date().timeIntervalSince(t)))
+        await rest(0.5)
+        if m.docs.isEmpty { m.newTab().editor.insertText(Demo.text, replacementRange: NSRange(location: 0, length: 0)) }
+        if let d = m.docs.first { m.currentID = d.id; await rest(0.3); w.makeFirstResponder(d.editor); await measure("small, with 10,000 files beside it", d, [40]) }
+        t = Date(); m.set { $0.side = .search }; m.searchWords = "99 99"
+        while m.found == nil || m.isSearching { await rest(0.005) }
+        print(String(format: "all searched in %.2f s, %d places", Date().timeIntervalSince(t), m.found!.hits.count)); fflush(stdout)
+    }
+    private static func pressNow(_ s: String, _ w: NSWindow) async {
+        w.sendEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber, context: nil, characters: s, charactersIgnoringModifiers: s, isARepeat: false, keyCode: 0)!)
+    }
+
     private static func run(_ app: AppDelegate, _ root: URL) async {
         let w = app.window!, m = app.model!, files = root.appendingPathComponent("files", isDirectory: true)
         try! FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
@@ -93,8 +157,9 @@ import PDFKit
         func bytes(_ u: URL) -> Data { (try? Data(contentsOf: u)) ?? Data() }
         func part(_ n: String, _ f: @MainActor () async -> Void) async {
             guard parts?.contains(n) ?? true else { return }
-            print("--  \(n)")
+            let t = Date()
             await f()
+            print("--  \(n), \(Int(Date().timeIntervalSince(t))) s")
             answer = .drop
             for d in m.docs { await m.close(d) }
             m.sheet = nil; m.closeFind(); m.notices = []
@@ -105,6 +170,8 @@ import PDFKit
         say("nothing real is touched", m.desk.folder.file("x").path.hasPrefix(root.path) && m.desk.board != .general && !m.desk.isReal)
         say("the window cannot get too small", w.contentMinSize.width >= 900 && w.contentMinSize.height >= 560)
         say("nothing is open at first", m.docs.isEmpty && !Command.save.isPossible(m) && !Command.bold.isPossible(m))
+
+        if parts == ["speed"] { await speed(app, files); return }
 
         await part("writing") {
             command(.newTab)
@@ -289,19 +356,25 @@ import PDFKit
             let s = d.page.string_ as String
             say("the page shows the text without its signs", s.contains("forty-two gardens") && !s.contains("**") && !s.contains("| ---"))
             say("a picture beside the text is shown", s.contains("\u{FFFC}"))
-            @MainActor func link(_ a: String, _ o: Doc? = nil) -> [NSAttributedString.Key: Any]? { (o ?? d).page.things().first { ($0.1[.address] as? String)?.contains(a) == true }?.1 }
-            if let a = link("example.org") { d.page.act(a) }
+            @MainActor func link(_ a: String, _ o: Doc? = nil) -> (NSRange, [NSAttributedString.Key: Any])? { (o ?? d).page.things().first { ($0.1[.address] as? String)?.contains(a) == true } }
+            @MainActor func act(_ t: (NSRange, [NSAttributedString.Key: Any]), _ o: Doc? = nil) -> Bool { (o ?? d).page.act(t.1, at: t.0.location) }
+            if let a = link("example.org") { _ = act(a) }
             if case .web(_, let shown)? = m.sheet { say("a web link asks first and shows where it goes", shown.contains("https://example.org/rules") && Demo.opened.isEmpty) } else { say("a web link asks first", false) }
             m.sheet = nil
-            if let t = d.page.things().last(where: { $0.1[.task] != nil }) { d.page.act(t.1) }
+            if let t = d.page.things().last(where: { $0.1[.task] != nil }) { _ = act(t) }
             say("a click ticks a task in the text", d.text.contains("- [x] Every garden gets a number"))
             app.undoText(nil)
             say("and can be taken back", d.text.contains("- [ ] Every garden gets a number"))
-            if let a = link("novrin-note:1") ?? link("novrin-note") { say("a note is jumped to", d.page.act(a)) } else { say("a note is jumped to", false) }
-            if let a = link("Plan.md") { d.page.act(a) }
+            d.editor.insertText("Something new above.\n\n", replacementRange: NSRange(location: 0, length: 0))
+            if let t = d.page.things().last(where: { $0.1[.task] != nil }) { _ = act(t) }
+            say("also when text was written above it", d.text.contains("- [x] Every garden gets a number"))
+            app.undoText(nil); app.undoText(nil)
+            say("the page follows undo, too", d.text as String == Demo.text && !d.page.string_.contains("Something new"))
+            if let a = link("novrin-note:1") ?? link("novrin-note") { say("a note is jumped to", act(a)) } else { say("a note is jumped to", false) }
+            if let a = link("Plan.md") { _ = act(a) }
             await expect("a link to another text opens it here") { m.current?.title == "Plan.md" }
             await m.current?.page.caughtUp()
-            if m.current != nil, let a = link("what-was-done", m.current!) { m.current!.page.act(a) }
+            if m.current != nil, let a = link("what-was-done", m.current!) { _ = act(a, m.current!) }
             await expect("and back to a heading") { m.current === d && d.editor.selectedRange().location == d.text.range(of: "## What was done").location }
             // Dangerous things
             let e = await start("<script>alert(1)</script>\n\n<b onclick=\"x()\">y</b> ![p](https://example.org/p.png) ![q](/etc/hosts) [j](javascript:alert) [f](file:///System/Applications/Calculator.app) [c](../../../../../../usr/bin/true)")
@@ -309,7 +382,7 @@ import PDFKit
             let t = e.page.string_ as String
             say("HTML is shown, not run", t.contains("<script>alert(1)</script>"), t)
             Demo.opened = []
-            for (_, a) in e.page.things() where a[.address] != nil { e.page.act(a); await rest(0.05) }
+            for (_, a) in e.page.things() where a[.address] != nil { e.page.act(a, at: 0); await rest(0.05) }
             await rest(0.3)
             say("bad links start nothing", Demo.opened.isEmpty)
             m.sheet = nil
@@ -379,7 +452,7 @@ import PDFKit
             await d.page.caughtUp()
             let show = d.page.things().first { $0.1[.show] != nil }
             say("a picture outside the folder waits for a click", show != nil)
-            if let show { d.page.act(show.1) }
+            if let show { d.page.act(show.1, at: show.0.location) }
             await expect("and then is shown") { !d.page.things().contains { $0.1[.show] != nil } && d.page.string_.contains("\u{FFFC}") }
             m.closeFolder()
         }

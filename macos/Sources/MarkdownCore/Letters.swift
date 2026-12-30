@@ -38,7 +38,7 @@ public struct Letters: Codable, Equatable, Sendable {
 
     public static let limit = 50_000_000
     /// A line longer than this is too slow to write in.
-    public static let longestLine = 500_000
+    public static let longestLine = 200_000
 
     public var name: String {
         switch kind {
@@ -87,7 +87,7 @@ public struct Letters: Codable, Equatable, Sendable {
         // The proof that saving gives the same file
         if why == nil, (try? l.write(r.0)) != data { why = "Some places in it cannot be written back as they were." }
         let (end, isMixed, longest) = lines(r.0)
-        if why == nil, longest > longestLine { why = "One of its lines has more than 500,000 signs. macOS is too slow with such lines to write in them." }
+        if why == nil, longest > longestLine { why = "One of its lines has more than 200,000 signs. macOS is too slow with such lines to write in them." }
         return Read(text: r.0, letters: l, lineEnd: end, isMixed: isMixed, why: why)
     }
     /// The kind of line end used most, whether there are others too, and the length of the longest line.

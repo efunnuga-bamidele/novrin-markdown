@@ -67,7 +67,6 @@ import UniformTypeIdentifiers
         if find.isOpen { findNow() }
         applyMode()
         window?.title = current?.title ?? "Novrin Markdown"
-        window?.representedURL = current?.file
         window?.isDocumentEdited = docs.contains(where: \.isChanged)
         look()
     }
@@ -84,36 +83,38 @@ import UniformTypeIdentifiers
         if find.isOpen, d === current { findSoon() }
     }
 
-    static func isSame(_ a: URL, _ b: URL) -> Bool {
-        let x = a.resolvingSymlinksInPath(), y = b.resolvingSymlinksInPath()
-        if x.path == y.path { return true }
-        func number(_ u: URL) -> (any NSObjectProtocol)? { try? u.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier }
-        return number(x).map { $0.isEqual(number(y)) } ?? false
+    /// The tab that has a file open, also under another name.
+    private func owner(of u: URL, but not: Doc? = nil) async -> Doc? {
+        let all = docs.compactMap { d in d === not ? nil : d.file.map { (d.id, $0) } }
+        if let d = all.first(where: { $0.1.path == u.path }) { return docs.first { $0.id == d.0 } }
+        guard !all.isEmpty else { return nil }
+        // Only the new one is asked about: the others may lie on a server that is gone
+        guard let me = await apart({ Identity(u) }) else { return nil }
+        return docs.first { $0 !== not && $0.identity?.isSame(me) == true }
     }
 
-    @ObservationIgnored private var opening: Task<Void, Never>?
-    /// One after the other, so that a file asked for twice does not get two tabs.
+    @ObservationIgnored private var opening: Set<String> = []
+    /// A server that does not answer holds up only its own file.
     func open(_ files: [URL]) async {
-        let before = opening
-        let mine = Task { await before?.value; for f in files where f.isFileURL { await openNow(f) } }
-        opening = mine
-        await mine.value
+        for f in files where f.isFileURL && !opening.contains(f.path) { opening.insert(f.path); await openNow(f); opening.remove(f.path) }
     }
     private func openNow(_ f: URL) async {
-        if let d = docs.first(where: { $0.file.map { Self.isSame($0, f) } == true }) { currentID = d.id; return }
+        if let d = await owner(of: f) { currentID = d.id; return }
         let keeper = desk.keeper
         do {
-            enum Got: Sendable { case folder, text(Letters.Read, Stamp) }
+            enum Got: Sendable { case folder, text(Letters.Read, Stamp, Identity?) }
             let got = try await apart { () -> Got in
                 if (try? f.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true { return .folder }
                 let (d, s) = try keeper.open(f)
-                return .text(try Letters.read(d), s)
+                return .text(try Letters.read(d), s, Identity(f))
             }
             switch got {
             case .folder: openFolder(f)
-            case .text(let r, let s):
+            case .text(let r, let s, let i):
+                if let d = docs.first(where: { $0.file?.path == f.path }) { currentID = d.id; return }
                 let d = current.flatMap { $0.isEmpty ? $0 : nil } ?? newTab(select: false)
                 d.take(r, file: f, stamp: s)
+                d.identity = i
                 d.editor.restyle()
                 if let why = r.why { d.say("This text can only be read", "\(why) The file is not changed. “Save As…” makes a copy that can be.", kind: .warning, key: "why") }
                 currentID = d.id
@@ -127,7 +128,8 @@ import UniformTypeIdentifiers
 
     /// Closes a tab; asks first when its work is not saved.
     @discardableResult func close(_ d: Doc) async -> Bool {
-        guard docs.contains(where: { $0 === d }), !d.isSaving else { return false }
+        guard docs.contains(where: { $0 === d }) else { return false }
+        guard !d.isSaving else { d.say("Still saving", "The disk or server has not answered yet. This tab can be closed as soon as it has.", key: "saving"); return false }
         d.editor.finish()
         if d.isChanged {
             currentID = d.id
@@ -222,9 +224,10 @@ import UniformTypeIdentifiers
         return String(t.prefix(80)).trimmingCharacters(in: .whitespaces) + ".md"
     }
     func save(_ d: Doc, to u: URL) async -> Bool {
-        if let other = docs.first(where: { $0 !== d && $0.file.map { Self.isSame($0, u) } == true }) { d.say("Not saved", "“\(other.title)” is open in another tab. Choose another name.", kind: .warning, key: "save"); return false }
-        if let f = d.file, d.why == nil, Self.isSame(f, u), !d.isStale { return await write(d, to: f, .same) }
-        if d.why != nil, let f = d.file, Self.isSame(f, u) { d.say("Not saved", "This file can only be read, and it must not be lost. Choose another name.", kind: .warning, key: "save"); return false }
+        if let other = await owner(of: u, but: d) { d.say("Not saved", "“\(other.title)” is open in another tab. Choose another name.", kind: .warning, key: "save"); return false }
+        let own: Bool = if let f = d.file { f.path == u.path ? true : await apart { Identity(u) }.map { d.identity?.isSame($0) == true } ?? false } else { false }
+        if let f = d.file, d.why == nil, own, !d.isStale { return await write(d, to: f, .same) }
+        if d.why != nil, own { d.say("Not saved", "This file can only be read, and it must not be lost. Choose another name.", kind: .warning, key: "save"); return false }
         return await write(d, to: u, .new)
     }
     private func write(_ d: Doc, to u: URL, _ how: How, letters new: Letters? = nil) async -> Bool {
@@ -234,15 +237,16 @@ import UniformTypeIdentifiers
         defer { d.isSaving = false }
         let text = d.all, r = d.revision, letters = d.why != nil ? Letters() : new ?? d.letters, keeper = desk.keeper, stamp = d.stamp, keepOld = !d.hasKeptOld
         do {
-            let (s, data) = try await apart { () -> (Stamp, Data) in
+            let (s, data, me) = try await apart { () -> (Stamp, Data, Identity?) in
+                func put(_ d: Data, _ b: Keeper.Before, _ keep: Bool = false) throws -> (Stamp, Data, Identity?) { let s = try keeper.save(d, to: u, before: b, keepOld: keep); return (s, d, Identity(u)) }
                 let data = try letters.write(text)
                 switch how {
-                case .new: return (try keeper.save(data, to: u, before: .replace), data)
+                case .new: return try put(data, .replace)
                 case .same:
-                    guard let stamp else { return (try keeper.save(data, to: u, before: .replace), data) }
-                    return (try keeper.save(data, to: u, before: .this(stamp), keepOld: keepOld), data)
+                    guard let stamp else { return try put(data, .replace) }
+                    return try put(data, .this(stamp), keepOld)
                 // What the other program wrote is kept in the earlier versions
-                case .over: return (try keeper.save(data, to: u, before: .this(try keeper.open(u).1), keepOld: true), data)
+                case .over: return try put(data, .this(try keeper.open(u).1), true)
                 }
             }
             if d.why != nil {
@@ -250,8 +254,9 @@ import UniformTypeIdentifiers
                 d.close("why"); d.editor.restyle()
                 if let why = d.why { d.say("This copy can only be read, too", why, kind: .warning, key: "why") }
             } else { d.saved(r, to: u, stamp: s, letters: letters) }
+            d.identity = me
             desk.note(u)
-            if d === current { window?.title = d.title; window?.representedURL = u }
+            if d === current { window?.title = d.title }
             window?.isDocumentEdited = docs.contains(where: \.isChanged)
             if how == .new { d.page.lookAgain(); refreshFolder() }
             return true
@@ -304,29 +309,36 @@ import UniformTypeIdentifiers
             return true
         } catch { d.say("The file cannot be read", "\(words(error)) Your text stays as it is.", kind: .warning, key: "changed"); return false }
     }
-    @ObservationIgnored private var looking = false
-    /// Looks whether files were changed by others. A server that does not answer holds up only this.
+    /// Looks whether files were changed by others. A server that does not answer holds up only its own text.
     func look() {
-        guard !looking else { return }
-        let all = docs.compactMap { d in d.file.map { (d.id, $0, d.mark, d.stamp) } }
-        guard !all.isEmpty else { return }
-        looking = true
         let keeper = desk.keeper
-        Task {
-            let news = await apart { () -> [(UUID, Mark?, Bool, Bool)] in
-                all.compactMap { id, f, mark, stamp in
-                    let m = Mark(f)
-                    if m == mark, m != nil { return nil }
-                    guard m != nil else { return (id, nil, false, true) }
-                    return (id, m, stamp.map { (try? keeper.isUnchanged(f, $0)) ?? true } ?? true, false)
+        for d in docs where !d.isLooking && !d.isSaving {
+            guard let f = d.file else { continue }
+            let known = d.mark, stamp = d.stamp
+            d.isLooking = true
+            Task {
+                enum News: Sendable { case none, missing, same(Mark), other(Mark) }
+                let news = await apart { () -> News in
+                    guard let m = Mark(f) else { return .missing }
+                    if m == known { return .none }
+                    guard let stamp else { return .same(m) }
+                    // What cannot be read now is looked at again next time
+                    guard let isSame = try? keeper.isUnchanged(f, stamp) else { return .none }
+                    return isSame ? .same(m) : .other(m)
                 }
-            }
-            looking = false
-            for (id, m, isSame, isMissing) in news {
-                guard let d = docs.first(where: { $0.id == id }), !d.isSaving, let q = all.first(where: { $0.0 == id }), d.file == q.1, d.stamp == q.3 else { continue }
-                if isMissing { if d.mark != nil || d.isStale == false { d.mark = nil; if !d.isStale { d.isStale = true; d.say("The file is not there any more", "“\(d.title)” was moved or deleted. Your text is still here. Save it to make the file again.", kind: .warning, key: "changed") } }; continue }
-                d.mark = m
-                if isSame { if d.isStale { d.isStale = false; d.close("changed") } } else { askAboutChange(d) }
+                d.isLooking = false
+                // Saved or read again meanwhile: then this is old
+                guard !d.isGone, !d.isSaving, d.file == f, d.stamp == stamp else { return }
+                switch news {
+                case .none: break
+                case .same(let m): d.mark = m; if d.isStale { d.isStale = false; d.close("changed") }
+                case .other(let m): d.mark = m; askAboutChange(d)
+                case .missing:
+                    d.mark = nil
+                    guard !d.isStale else { break }
+                    d.isStale = true
+                    d.say("The file is not there any more", "“\(d.title)” was moved or deleted. Your text is still here. Save it to make the file again.", kind: .warning, key: "changed")
+                }
             }
         }
     }
@@ -338,6 +350,7 @@ import UniformTypeIdentifiers
     var closed: Set<String> = []
     private(set) var isReadingFolder = false
     @ObservationIgnored private var folderJob = 0
+    @ObservationIgnored private var readFolder: URL?
     func openFolder(_ u: URL) {
         folderURL = u; folder = nil; closed = []; found = nil
         set { $0.folder = u.path; $0.side = .files; $0.showsSide = true }
@@ -346,9 +359,11 @@ import UniformTypeIdentifiers
     }
     /// At the start of the app: without changing what is shown.
     func openFolderAgain(_ u: URL) { folderURL = u; refreshFolder() }
-    func closeFolder() { folderURL = nil; folder = nil; found = nil; folderJob += 1; set { $0.folder = nil }; docs.forEach { $0.page.lookAgain() } }
+    func closeFolder() { folderURL = nil; folder = nil; found = nil; folderJob += 1; isReadingFolder = false; set { $0.folder = nil }; docs.forEach { $0.page.lookAgain() } }
     func refreshFolder() {
-        guard let u = folderURL else { return }
+        // A server that does not answer is not asked again and again
+        guard let u = folderURL, !isReadingFolder || readFolder != u else { return }
+        readFolder = u
         folderJob += 1
         let job = folderJob
         isReadingFolder = true
@@ -458,7 +473,7 @@ import UniformTypeIdentifiers
                 case .other: sheet = .outside(u)
                 case .text:
                     await open([u])
-                    if let heading, let c = current, c.file.map({ Self.isSame($0, u) }) == true { await c.page.caughtUp(); jump(heading, c) }
+                    if let heading, let c = await owner(of: u), c === current { await c.page.caughtUp(); jump(heading, c) }
                 }
             }
         }
@@ -562,7 +577,14 @@ import UniformTypeIdentifiers
         let text = d.all, paper = d.paper, k = desk.kept, style = desk.style, rules = rules(d)
         let title = PageWriter.title(text, paper, else: d.file?.deletingPathExtension().lastPathComponent ?? d.title)
         return try await apart {
-            func file(_ a: String) -> Pictures.File? { if case .file(let u) = Pictures.place(a, rules) { try? Pictures.export(u) } else { nil } }
+            let budget = Pictures.Budget()
+            var files: [String: Pictures.File] = [:]
+            func file(_ a: String) -> Pictures.File? {
+                if let f = files[a] { return f }
+                guard case .file(let u) = Pictures.place(a, rules), let f = try? Pictures.export(u), (try? budget.take(f.data.count)) != nil else { return nil }
+                files[a] = f
+                return f
+            }
             switch kind {
             case .html:
                 var o = PageWriter.Options()
@@ -576,7 +598,7 @@ import UniformTypeIdentifiers
                 return try Pager.pdf(text, paper, r, o) { a in
                     if let s = known[a] { return s }
                     let s: PictureState
-                    switch Pictures.place(a, rules) { case .web: s = .web; case .outside: s = .outside; case .nowhere: s = .failed(""); case .file(let u): s = (try? Pictures.load(u, most: 2_400)).map { .ready($0) } ?? .failed("") }
+                    switch Pictures.place(a, rules) { case .web: s = .web; case .outside: s = .outside; case .nowhere: s = .failed(""); case .file(let u): if let p = try? Pictures.load(u, most: 2_400), (try? budget.take(p.bytes)) != nil { s = .ready(p) } else { s = .failed("") } }
                     known[a] = s
                     return s
                 }
@@ -595,7 +617,7 @@ import UniformTypeIdentifiers
         await export(kind, d, to: u)
     }
     @discardableResult func export(_ kind: Kind, _ d: Doc, to u: URL) async -> Bool {
-        if docs.contains(where: { $0.file.map { Self.isSame($0, u) } == true }) { d.say("Not exported", "This file is open here. Choose another name.", kind: .warning, key: "export"); return false }
+        if await owner(of: u) != nil { d.say("Not exported", "This file is open here. Choose another name.", kind: .warning, key: "export"); return false }
         busy = "Making the \(kind.title)…"
         defer { busy = nil }
         do {
@@ -620,10 +642,10 @@ import UniformTypeIdentifiers
         await d.caughtUp()
         let r = d.editor.selectedRange(), text = r.length > 0 ? d.units(r.swift) : d.all, whole = d.paper.references, style = desk.style, rules = rules(d)
         let made = await apart { () -> Handed<(NSAttributedString, String)> in
-            let p = Paper(text, knowing: whole)
+            let p = Paper(text, knowing: whole), budget = Pictures.Budget()
             var o = Render.Options()
             o.style = style; o.isPlain = true
-            var q = Render(text, p, o) { a in if case .file(let u) = Pictures.place(a, rules), let x = try? Pictures.load(u, most: 1_200) { .ready(x) } else { .web } }
+            var q = Render(text, p, o) { a in if case .file(let u) = Pictures.place(a, rules), let x = try? Pictures.load(u, most: 1_200), (try? budget.take(x.bytes)) != nil { .ready(x) } else { .web } }
             var h = HTMLWriter.Options()
             h.isRich = false
             return Handed((q.all(), "<meta charset=\"utf-8\">" + HTMLWriter.write(text, p, h)))

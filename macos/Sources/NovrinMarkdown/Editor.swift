@@ -26,6 +26,8 @@ import UniformTypeIdentifiers
         let c = NSTextContainer(size: NSSize(width: 600, height: CGFloat.greatestFiniteMagnitude))
         c.widthTracksTextView = true
         layout.allowsNonContiguousLayout = true
+        // Only what is seen is laid out. macOS would do the rest in its spare time, and with long texts it finds none.
+        layout.backgroundLayoutEnabled = false
         layout.addTextContainer(c)
         doc.storage.addLayoutManager(layout)
         super.init(frame: NSRect(x: 0, y: 0, width: 600, height: 400), textContainer: c)
@@ -132,8 +134,9 @@ import UniformTypeIdentifiers
             var r = p.range(n)
             if n == 0 { r = 0..<r.upperBound }
             // Of a very long block only the part that is seen
-            let within = r.count > 30_000 ? doc.text.paragraphRange(for: NSRange(location: max(r.lowerBound, wide.lowerBound), length: max(0, min(r.upperBound, wide.upperBound) - max(r.lowerBound, wide.lowerBound)))).swift.clamped(to: r) : r
+            let within = r.count > 30_000 ? doc.text.rangeOfComposedCharacterSequences(for: NSRange(wide.clamped(to: r))).swift.clamped(to: r) : r
             guard !within.isEmpty, !painted.contains(integersIn: within) else { continue }
+            // Setting looks makes the system lay the line out again, and a line can be very long: only where there are none
             doc.storage.setAttributes(base, range: NSRange(within))
             for s in Painter.spots(doc.units(p.range(n)), offset: p.range(n).lowerBound, p, n, within: within) {
                 let x = s.range.clamped(to: within)

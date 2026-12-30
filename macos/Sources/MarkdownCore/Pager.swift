@@ -76,7 +76,7 @@ public struct Pager {
         let out = NSMutableData()
         var box = CGRect(origin: .zero, size: page)
         guard let consumer = CGDataConsumer(data: out as CFMutableData), let c = CGContext(consumer: consumer, mediaBox: &box, [kCGPDFContextTitle: options.title, kCGPDFContextCreator: "Novrin Markdown"] as CFDictionary) else { throw .refused("The PDF cannot be written.") }
-        var outline: [(level: Int, text: String, name: String)] = []
+        var outline: [(level: Int, text: String, name: String, page: Int)] = []
         for (n, p) in pages.enumerated() {
             if isStopped() { throw .refused("Stopped.") }
             autoreleasepool {
@@ -124,7 +124,7 @@ public struct Pager {
                         guard let h = v as? HeadingMark else { return }
                         c.addDestination("h-\(h.slug)" as CFString, at: q)
                         // One that goes over two pages is named once
-                        if outline.last?.name != "h-\(h.slug)", outline.count < 20_000 { outline.append((h.level, h.text, "h-\(h.slug)")) }
+                        if outline.last?.name != "h-\(h.slug)", outline.count < 20_000 { outline.append((h.level, h.text, "h-\(h.slug)", n + 1)) }
                     }
                     mark(.note) { v, q in if let k = v as? Int, seen.insert(k).inserted { c.addDestination("n-\(k)" as CFString, at: q) } }
                     mark(.mention) { v, q in if let k = v as? Int { c.addDestination("m-\(k)" as CFString, at: q) } }
@@ -140,6 +140,23 @@ public struct Pager {
             }
         }
         if pages.isEmpty { c.beginPDFPage(nil); c.endPDFPage() }
+        if !outline.isEmpty {
+            // Deeper headings under the ones before them, for the side bar of the reader
+            func below(_ k: inout Int, _ level: Int) -> [[CFString: Any]] {
+                var out: [[CFString: Any]] = []
+                while k < outline.count, outline[k].level > level {
+                    let h = outline[k]
+                    k += 1
+                    var e: [CFString: Any] = [kCGPDFOutlineTitle: h.text.isEmpty ? "–" : h.text, kCGPDFOutlineDestination: h.page]
+                    let c = below(&k, h.level)
+                    if !c.isEmpty { e[kCGPDFOutlineChildren] = c }
+                    out.append(e)
+                }
+                return out
+            }
+            var k = 0
+            CGPDFContextSetOutline(c, [kCGPDFOutlineChildren: below(&k, 0)] as CFDictionary)
+        }
         c.closePDF()
         return out as Data
     }

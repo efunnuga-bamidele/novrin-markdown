@@ -5,10 +5,14 @@ import MarkdownCore
 @MainActor final class Page: NSTextView, NSTextViewDelegate {
     private let doc: Doc
     let scroll = NSScrollView()
-    private let own = NSTextStorage(), layout = PageLayout()
+    private var own = NSTextStorage()
+    private let layout = PageLayout()
     /// What is shown, block by block, and how long each is.
     private var shown: [Top] = []
     private var lengths: [Int] = []
+    /// Where each block began in the text when it was made: marks in it are counted from there.
+    private var origins: [Int] = []
+    private var budget = Pictures.Budget()
     private var notesLength = 0
     private var generation = -1
     private var hasNotes = false
@@ -30,6 +34,7 @@ import MarkdownCore
         c.widthTracksTextView = true
         c.lineFragmentPadding = 0
         layout.allowsNonContiguousLayout = true
+        layout.backgroundLayoutEnabled = false
         layout.addTextContainer(c)
         own.addLayoutManager(layout)
         super.init(frame: NSRect(x: 0, y: 0, width: 600, height: 400), textContainer: c)
@@ -119,6 +124,7 @@ import MarkdownCore
         own.replaceCharacters(in: NSRange(location: at, length: gone), with: s)
         own.endEditing()
         lengths.replaceSubrange(old, with: l)
+        origins.replaceSubrange(old, with: paper.starts[now])
         shown.replaceSubrange(old, with: new[now])
         if askers.count > 4_000 { let there = Set(shown.map(ObjectIdentifier.init)); askers = askers.filter { there.contains($0.key) } }
         load(pics.unknown)
@@ -143,24 +149,32 @@ import MarkdownCore
     /// The whole page on a thread of its own. Until then the old one stays.
     private func make() {
         isMaking = true
-        let text = doc.all, paper = doc.paper, options = options, known = pictures, g = doc.generation
         making = Task {
-            let m = await apart { () -> Handed<(NSAttributedString, [Int], [(Int, Set<String>)], Int, Set<String>, Set<String>)> in
+            // Taking over a long page can be felt, so it waits for a moment without typing
+            while !shown.isEmpty, !Task.isCancelled { let r = doc.revision; try? await Task.sleep(for: .milliseconds(500)); if r == doc.revision, !doc.isBehind { break } }
+            guard !Task.isCancelled, !isGone else { return }
+            let text = doc.all, paper = doc.paper, options = options, known = pictures, g = doc.generation
+            let m = await apart { () -> Handed<(NSTextStorage, [Int], [(Int, Set<String>)], Int, Set<String>, Set<String>)> in
                 let pics = Asked(known)
                 var r = Render(text, paper, options, picture: pics.state), l: [Int] = [], asked: [(Int, Set<String>)] = []
-                let s = NSMutableAttributedString()
+                let s = NSTextStorage()
+                s.beginEditing()
                 for n in paper.tops.indices {
                     autoreleasepool { pics.now = []; let t = r.top(n); s.append(t); l.append(t.length); if !pics.now.isEmpty { asked.append((n, pics.now)) } }
                 }
                 pics.now = []
                 let t = r.notes()
                 s.append(t)
+                s.endEditing()
                 return Handed((s, l, asked, t.length, pics.now, pics.unknown))
             }.it
             isMaking = false
             guard !Task.isCancelled, !isGone else { return }
-            own.setAttributedString(m.0)
-            shown = paper.tops; lengths = m.1; notesLength = m.3; hasNotes = m.3 > 0; notePictures = m.4; generation = g
+            // Handed over whole: copied piece by piece, a long page would hold up the window for seconds
+            setSelectedRange(NSRange(location: 0, length: 0))
+            own = m.0
+            layout.replaceTextStorage(own)
+            shown = paper.tops; lengths = m.1; origins = paper.starts; notesLength = m.3; hasNotes = m.3 > 0; notePictures = m.4; generation = g
             askers = [:]
             for (n, s) in m.2 { note(paper.tops[n], s) }
             load(m.5)
@@ -176,7 +190,7 @@ import MarkdownCore
     private func load(_ all: Set<String>) {
         guard !all.isEmpty else { return }
         for a in all { pictures[a] = .loading }
-        let rules = doc.model?.rules(doc) ?? Pictures.Rules(file: nil, folder: nil), before = loading
+        let rules = doc.model?.rules(doc) ?? Pictures.Rules(file: nil, folder: nil), before = loading, budget = budget
         loading = Task {
             await before?.value
             for a in all {
@@ -185,7 +199,7 @@ import MarkdownCore
                     case .web: return .web
                     case .nowhere: return .failed("not a file on this Mac")
                     case .outside: return .outside
-                    case .file(let u): do { return .ready(try Pictures.load(u)) } catch { return .failed(words(error)) }
+                    case .file(let u): do { let p = try Pictures.load(u); try budget.take(p.bytes); return .ready(p) } catch { return .failed(words(error)) }
                     }
                 }
                 guard !isGone, !Task.isCancelled else { return }
@@ -211,13 +225,14 @@ import MarkdownCore
             var q = Render(doc.units(r), paper, options, picture: pics.state)
             let t = q.top(n, offset: r.lowerBound)
             own.replaceCharacters(in: NSRange(location: lengths[..<n].reduce(0, +), length: lengths[n]), with: t)
-            lengths[n] = t.length
+            lengths[n] = t.length; origins[n] = r.lowerBound
         }
         own.endEditing()
     }
     /// The rules changed, or the user wants to see them: pictures that were not there are looked for again.
     func lookAgain() {
-        pictures = pictures.filter { if case .ready = $0.value { true } else { false } }
+        pictures = [:]
+        budget = Pictures.Budget()
         generation = -1
         follow()
     }
@@ -272,11 +287,21 @@ import MarkdownCore
     private var pressed: NSPoint?
     override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
-        if let (_, a) = key(at: p), event.clickCount == 1, act(a) { return }
+        if let (k, a) = key(at: p), event.clickCount == 1, act(a, at: k) { return }
         super.mouseDown(with: event)
     }
-    @discardableResult func act(_ a: [NSAttributedString.Key: Any]) -> Bool {
-        if let t = a[.task] as? Int { doc.model?.tick(doc, t); return true }
+    @discardableResult func act(_ a: [NSAttributedString.Key: Any], at place: Int) -> Bool {
+        if let t = a[.task] as? Int {
+            // Text above it may have been written since, and what is shown may be older than the text
+            guard !doc.isBehind, !isMaking, shown.count == doc.paper.tops.count else { return true }
+            var n = 0, at = 0
+            while n < lengths.count, place >= at + lengths[n] { at += lengths[n]; n += 1 }
+            // In a note everything is made again with each change
+            guard n < shown.count else { doc.model?.tick(doc, t); return true }
+            guard shown[n] === doc.paper.tops[n] else { return true }
+            doc.model?.tick(doc, t - origins[n] + doc.paper.starts[n])
+            return true
+        }
         if let s = a[.show] as? String { doc.model?.allowPicture(s, doc); return true }
         guard let l = a[.address] as? String else { return false }
         if l.hasPrefix("novrin-note:"), let n = Int(l.dropFirst(12)) { show(.note, n) } else if l.hasPrefix("novrin-mention:"), let n = Int(l.dropFirst(15)) { show(.mention, n) } else { doc.model?.follow(l, from: doc) }
@@ -311,7 +336,7 @@ import MarkdownCore
         own.enumerateAttributes(in: r) { a, q, _ in
             guard out.count < 20, a[.address] != nil || a[.task] != nil || a[.show] != nil else { return }
             let w = own.mutableString.substring(with: q)
-            out.append(NSAccessibilityCustomAction(name: a[.task] != nil ? "Tick or untick" : a[.show] != nil ? "Show picture" : "Follow \(w)") { [weak self] in MainActor.assumeIsolated { self?.act(a) ?? false } })
+            out.append(NSAccessibilityCustomAction(name: a[.task] != nil ? "Tick or untick" : a[.show] != nil ? "Show picture" : "Follow \(w)") { [weak self] in MainActor.assumeIsolated { self?.act(a, at: q.location) ?? false } })
         }
         return out
     }
@@ -326,8 +351,10 @@ import MarkdownCore
             t.addAttribute(.link, value: u, range: r)
         }
         for k in [NSAttributedString.Key.address, .task, .show, .heading, .note, .mention, .toolTip] { t.removeAttribute(k, range: all) }
+        // This kind of formatted text has no pictures; HTML names them
+        while case let r = t.mutableString.range(of: "\u{FFFC}"), r.location != NSNotFound { t.deleteCharacters(in: r) }
         board.clearContents()
-        if let rtf = t.rtf(from: all) { board.setData(rtf, forType: .rtf) }
+        if let rtf = t.rtf(from: NSRange(location: 0, length: t.length)) { board.setData(rtf, forType: .rtf) }
         if let html { board.setString(html, forType: .html) }
         board.setString(t.string.replacingOccurrences(of: "\u{FFFC}", with: "").replacingOccurrences(of: "\u{200B}", with: ""), forType: .string)
     }

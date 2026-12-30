@@ -89,4 +89,12 @@ func pdf(_ s: String, _ change: (inout Pager.Options) -> Void = { _ in }) throws
             try Pager.pdf(long, Paper(long), o, Pager.Options(), picture: { _ in .web }).write(to: dir.appendingPathComponent("\(style.id).pdf"))
         }
     }
+    @Test func outline() throws {
+        let u = Array("# One\n\na\n\n## Two\n\nb\n\n### Three\n\n# Four\n".utf16), p = Paper(u)
+        let pdf = try #require(PDFDocument(data: try Pager.pdf(u, p, .init(), .init()) { _ in .web }))
+        let o = try #require(pdf.outlineRoot)
+        #expect((0..<o.numberOfChildren).map { o.child(at: $0)?.label } == ["One", "Four"])
+        #expect(o.child(at: 0)?.child(at: 0)?.label == "Two" && o.child(at: 0)?.child(at: 0)?.child(at: 0)?.label == "Three")
+        #expect(o.child(at: 1)?.destination?.page === pdf.page(at: 0))
+    }
 }

@@ -11,6 +11,8 @@ import Observation
     // The file
     var file: URL?
     @ObservationIgnored var stamp: Stamp?
+    /// Which file this is, also when it is reached by another name.
+    @ObservationIgnored var identity: Identity?
     var letters = Letters()
     var lineEnd = LineEnd.lf
     var isMixed = false
@@ -21,6 +23,7 @@ import Observation
     @ObservationIgnored var mark: Mark?
     /// Another program changed the file, and the user was asked.
     @ObservationIgnored var isStale = false
+    @ObservationIgnored var isLooking = false
     @ObservationIgnored var hasKeptOld = false
 
     // The text. It is the text of the file, sign for sign.
@@ -83,10 +86,12 @@ import Observation
 
     /// Takes a whole text over. Nothing of the old one stays, also not in undo.
     func take(_ r: Letters.Read, file: URL?, stamp: Stamp?, name: String? = nil) {
+        if self.file != file { identity = nil }
         self.file = file; self.stamp = stamp; letters = r.letters; lineEnd = r.lineEnd; isMixed = r.isMixed; why = r.why
         if let name { self.name = name }
         hasKeptOld = false; isStale = false
-        mark = file.flatMap(Mark.init)
+        // Asked for at the next look, on another thread: a server may not answer
+        mark = nil
         fill(r.text)
         savedRevision = revision; safeRevision = revision; isChanged = false
         editor.isEditable = why == nil
@@ -198,7 +203,7 @@ import Observation
     func saved(_ r: Int, to url: URL, stamp: Stamp, letters: Letters) {
         // Nothing was written when nothing was different, so nothing was kept either
         if stamp != self.stamp || file != url { hasKeptOld = true }
-        file = url; self.stamp = stamp; self.letters = letters; mark = Mark(url)
+        file = url; self.stamp = stamp; self.letters = letters; mark = nil
         savedRevision = r; isStale = false
         isChanged = revision != r
         close("changed"); close("save")
@@ -207,8 +212,6 @@ import Observation
     /// The text came from a safety copy, so it is not in the file.
     func restored(_ c: SafetyCopy, _ u: [UInt16]) {
         take(Letters.Read(text: u, letters: c.letters, lineEnd: c.lineEnd), file: c.file.map { URL(fileURLWithPath: $0) }, stamp: c.stamp, name: c.title)
-        // What the file has now does not matter here: saving compares it with what we knew
-        mark = nil
         isChanged = true; savedRevision = -1; safeRevision = -1
         copyNow()
     }
@@ -243,4 +246,16 @@ struct Mark: Equatable, Sendable {
         guard stat(url.path, &s) == 0 else { return nil }
         size = s.st_size; seconds = s.st_mtimespec.tv_sec; nanos = s.st_mtimespec.tv_nsec; node = s.st_ino
     }
+}
+
+/// A file under any of its names. Asks the disk: not for the main thread.
+struct Identity: Sendable {
+    let path: String
+    let device: Int32, node: UInt64
+    init?(_ url: URL) {
+        var s = stat()
+        guard stat(url.path, &s) == 0 else { return nil }
+        path = url.resolvingSymlinksInPath().path; device = s.st_dev; node = s.st_ino
+    }
+    func isSame(_ o: Identity) -> Bool { path == o.path || (device == o.device && node == o.node) }
 }
