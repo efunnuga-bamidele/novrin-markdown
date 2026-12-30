@@ -68,7 +68,7 @@ import Testing
     /// Tables stand in letters of equal width, so that their lines meet.
     @Test func tables() {
         let t = paint("a\n\n| a | b |\n| - | - |\n| c | d |\n\nb\n")
-        #expect(t.contains { $0.hasPrefix("2048") && $0.contains("| c | d |") } && !t.contains { $0.hasPrefix("2048") && $0.hasSuffix(":a\n") }, "\(t)")
+        #expect(t.contains("2049:| a | b |\n| - | - |\n| c | d |") && t.contains("2048:d"), "\(t)")
     }
     /// Spots never leave the block, whatever the text.
     @Test func anyText() {
