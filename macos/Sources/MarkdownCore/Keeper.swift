@@ -161,6 +161,18 @@ public struct Keeper: Sendable {
 
     static let keptVersions = 60
 
+    /// Keeps a text that is about to go away.
+    public func keep(_ data: Data, name: String) throws(Trouble) {
+        guard let earlier else { return }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent(name.replacingOccurrences(of: "/", with: "-"))
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try data.write(to: file)
+        } catch { throw .refused("The earlier version could not be kept: \(error.localizedDescription)") }
+        try keep(file, in: earlier)
+    }
     func keep(_ url: URL, in folder: URL) throws(Trouble) {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_GB_POSIX")

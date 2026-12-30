@@ -59,7 +59,8 @@ public struct Render {
         self.text = text; self.paper = paper; self.options = options; self.picture = picture
         ink = options.style.ink(options.isDark); size = options.style.size * options.zoom
         numbers = Dictionary(uniqueKeysWithValues: paper.notes.enumerated().map { ($1, $0 + 1) })
-        for h in paper.headings { slugs[h.place] = h.slug }
+        // Only the PDF jumps by names, and making them for every key would take long
+        if options.isPaper { for h in paper.headings { slugs[h.place] = h.slug } }
     }
 
     /// One top block. Ends with a line end, or is empty.

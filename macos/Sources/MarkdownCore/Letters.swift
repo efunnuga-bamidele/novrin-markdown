@@ -60,6 +60,7 @@ public struct Letters: Codable, Equatable, Sendable {
         public var lineEnd: LineEnd
         public var isMixed: Bool
         public var why: String?
+        public init(text: [UInt16], letters: Letters, lineEnd: LineEnd, isMixed: Bool = false, why: String? = nil) { self.text = text; self.letters = letters; self.lineEnd = lineEnd; self.isMixed = isMixed; self.why = why }
     }
 
     public static func read(_ data: Data) throws(Trouble) -> Read {

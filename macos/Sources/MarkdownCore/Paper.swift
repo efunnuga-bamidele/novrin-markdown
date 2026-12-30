@@ -37,13 +37,15 @@ public struct Paper: Sendable {
     public init() {}
 
     /// Reads a whole text. Takes a while for a long one: not for the main thread.
-    public init(_ text: [UInt16]) {
+    /// `knowing`: what a larger text around it defines.
+    public init(_ text: [UInt16], knowing known: References = References()) {
         self = text.withUnsafeBufferPointer { u in
             var parser = BlockParser(u, isDocumentStart: true)
             parser.run()
             var p = Paper()
             p.length = u.count
             p.references = Self.references(parser.found.map { ($0.links, $0.notes) })
+            p.references.links.merge(known.links) { own, _ in own }
             p.starts = parser.found.map(\.start)
             p.tops = parser.found.map { Self.top($0, u, p.references) }
             return p

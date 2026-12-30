@@ -50,3 +50,31 @@ import Testing
         #expect(b.all().string.contains("  |  "))
     }
 }
+
+@Suite struct PainterTests {
+    private func paint(_ s: String) -> [String] {
+        let u = Array(s.utf16), p = Paper(u)
+        return p.tops.indices.flatMap { n in Painter.spots(Array(u[p.range(n)]), offset: p.range(n).lowerBound, p, n, within: 0..<u.count) }.map { "\($0.kind.rawValue)\($0.colour.map { "\($0)" } ?? ""):" + String(decoding: u[$0.range], as: UTF16.self) }
+    }
+    @Test func places() {
+        #expect(paint("a **b** `c`") == ["5:**", "4:b", "1:**", "32:`c`"] || paint("a **b** `c`").contains("4:b"))
+        let h = paint("x\n\n# A *b*\n")
+        #expect(h.contains("2:# A *b*") && h.contains("1:#") || h.contains { $0.hasPrefix("1:#") }, "\(h)")
+        #expect(h.contains("10:b"))
+        let c = paint("> ```swift\n> let x\n> ```")
+        #expect(c.contains("1056word:let"), "\(c)")
+        #expect(paint("[a](b)").contains("64:a"))
+    }
+    /// Spots never leave the block, whatever the text.
+    @Test func anyText() {
+        var dice = Dice(21)
+        let bits = ["# ", "- ", "1. ", "> ", "a", "bb ", "\n", "\n\n", "**", "*", "`", "[a](b)", "![x](y)", "[^1]", "\n[^1]: ", "|", "|-|-|\n", "```swift\n", "let \"x\"", "    ", "<b>", "\r\n", "\t", "😀", "~~", "[x] ", "---\n", "[a]: b\n"]
+        for _ in 0..<5_000 {
+            let u = Array((0..<Int.random(in: 1...30, using: &dice)).map { _ in bits.randomElement(using: &dice)! }.joined().utf16), p = Paper(u)
+            for n in p.tops.indices {
+                let r = p.range(n)
+                for s in Painter.spots(Array(u[r]), offset: r.lowerBound, p, n, within: 0..<u.count) { #expect(s.range.lowerBound >= r.lowerBound && s.range.upperBound <= r.upperBound && isWhole(Array(u[s.range])), "\(String(decoding: u, as: UTF16.self).debugDescription) \(s)") }
+            }
+        }
+    }
+}
