@@ -224,3 +224,16 @@ public struct Words: Sendable, Equatable {
     /// 230 words a minute; at least one.
     public static func minutes(_ words: Int) -> Int { words == 0 ? 0 : max(1, Int((Double(words) / 230).rounded())) }
 }
+
+public extension Paper {
+    /// The blocks in which a place lies, from the outside in, and where their places count from.
+    func blocks(at place: Int) -> (blocks: [Block], base: Int)? {
+        guard let n = index(at: place) else { return nil }
+        let base = starts[n], at = place - base
+        var out: [Block] = []
+        // Right behind its last sign one is still in a block, when none begins there
+        func look(_ all: [Block]) { if let b = all.last(where: { $0.range.lowerBound <= at }), at <= b.range.upperBound { out.append(b); look(b.children) } }
+        look(tops[n].blocks)
+        return (out, base)
+    }
+}
