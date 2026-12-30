@@ -64,6 +64,8 @@ struct InlineParser {
     private var k = 0, textStart = 0
     // So that nothing is searched for twice in vain
     private var ticks: [Int: [Int]]?, tickAt: [Int: Int] = [:]
+    /// The last `_` that made a host wrong.
+    private var badLine = -1
     private var noComment = false, noQuestion = false, noData = false, noDeclaration = false
 
     private static let special: [Bool] = {
@@ -373,13 +375,16 @@ struct InlineParser {
     private static func isHost(_ s: Unicode.Scalar) -> Bool { s.value < 128 ? UInt16(s.value).isLetter || UInt16(s.value).isDigit || s == "-" || s == "_" : !Scan.isUnicodeSpace(s) && !Scan.isUnicodePunctuation(s) }
 
     /// The end of a host with at least one dot, and none of `_` in its last two parts.
-    private func host(_ start: Int, short: Bool) -> Int? {
-        var e = start, dots = 0, lines = (0, 0)
+    private mutating func host(_ start: Int, short: Bool) -> Int? {
+        // Up to a `_` that was wrong before, every start is wrong: looking again would take for ever
+        guard start > badLine else { return nil }
+        var e = start, dots = 0, lines = (0, 0), line = -1
         while let s = u.scalar(at: e) {
-            if s == "." { dots += 1; lines = (lines.1, 0) } else if Self.isHost(s) { if s == "_" { lines.1 += 1 } } else { break }
+            if s == "." { dots += 1; lines = (lines.1, 0) } else if Self.isHost(s) { if s == "_" { lines.1 += 1; line = e } } else { break }
             e += s.value > 0xFFFF ? 2 : 1
         }
-        guard e > start, lines.0 == 0, lines.1 == 0, short || dots > 0 else { return nil }
+        if lines.0 + lines.1 > 0 { badLine = line; return nil }
+        guard e > start, short || dots > 0 else { return nil }
         return e
     }
     private mutating func web() -> Bool {

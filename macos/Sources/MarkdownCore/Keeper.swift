@@ -14,6 +14,8 @@ public struct Keeper: Sendable {
     public enum Before: Equatable, Sendable {
         /// Exactly this.
         case this(Stamp)
+        /// Nothing at all. `taken` when something is there after all.
+        case nothing
         /// Nothing, or something the user agreed to have moved to the Trash.
         case replace
     }
@@ -61,6 +63,10 @@ public struct Keeper: Sendable {
         beforeSwap(temporary)
 
         switch before {
+        case .nothing:
+            chmod(temporary.path, 0o644)
+            try takePlace(temporary, url)
+            isLeftOver = false
         case .replace:
             let hadOld = (try? FileManager.default.attributesOfItem(atPath: url.path)) != nil
             if hadOld { do { try trash(url) } catch { throw .refused("The old file could not be moved to the Trash: \(error.localizedDescription)") } }
@@ -72,6 +78,8 @@ public struct Keeper: Sendable {
             // Permissions, tags and other extras go along; the dates are new
             guard copyfile(url.path, temporary.path, nil, copyfile_flags_t(COPYFILE_SECURITY | COPYFILE_XATTR)) == 0 || errno == ENOTSUP else { throw .refused("The rights and marks of the file could not be kept. \(Self.reason())") }
             if let born = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.creationDate] { try? FileManager.default.setAttributes([.creationDate: born], ofItemAtPath: temporary.path) }
+            // copyfile brought the old one along; backups and other programs look at it
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: temporary.path)
             if keepOld, let earlier { try keep(url, in: earlier) }
             guard try swap(temporary, url) else {
                 // USB sticks and some servers cannot swap. Look once more, then replace in one step.
@@ -177,7 +185,10 @@ public struct Keeper: Sendable {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_GB_POSIX")
         f.dateFormat = "yyyy-MM-dd HH.mm.ss"
-        let name = "\(url.deletingPathExtension().lastPathComponent.prefix(120)) \(f.string(from: Date())) \(UUID().uuidString.prefix(4)).\(url.pathExtension)"
+        // A name may have 255 bytes
+        func cut(_ s: String, _ most: Int) -> String { var out = "", n = 0; for c in s { n += String(c).utf8.count; if n > most { break }; out.append(c) }; return out }
+        let ending = cut(url.pathExtension, 40)
+        let name = "\(cut(url.deletingPathExtension().lastPathComponent, 160)) \(f.string(from: Date())) \(UUID().uuidString.prefix(4))\(ending.isEmpty ? "" : "." + ending)"
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             let copy = folder.appendingPathComponent(name)

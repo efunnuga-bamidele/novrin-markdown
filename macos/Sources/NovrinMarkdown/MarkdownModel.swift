@@ -64,6 +64,8 @@ import UniformTypeIdentifiers
 
     private func switched() {
         pageLeads = false
+        // These were in the other text
+        find.places = []; find.now = nil
         if find.isOpen { findNow() }
         applyMode()
         window?.title = current?.title ?? "Novrin Markdown"
@@ -207,7 +209,8 @@ import UniformTypeIdentifiers
         if d.file == nil || d.why != nil { return await saveAs(d) }
         return await write(d, to: d.file!, .same)
     }
-    private enum How { case same, new, over }
+    /// `new`: the user was asked by the save panel. `again`: nothing should be there.
+    private enum How { case same, new, again, over }
     func saveAs(_ d: Doc) async -> Bool {
         d.editor.finish()
         let p = NSSavePanel()
@@ -232,6 +235,8 @@ import UniformTypeIdentifiers
     }
     private func write(_ d: Doc, to u: URL, _ how: How, letters new: Letters? = nil) async -> Bool {
         guard !d.isSaving, !d.isGone else { return false }
+        // What is shown of such a file is not what is in it
+        guard d.why == nil || how == .new else { d.say("Not saved", "This file can only be read, and it must not be lost. Choose another name.", kind: .warning, key: "save"); return false }
         d.editor.finish()
         d.isSaving = true
         defer { d.isSaving = false }
@@ -242,8 +247,9 @@ import UniformTypeIdentifiers
                 let data = try letters.write(text)
                 switch how {
                 case .new: return try put(data, .replace)
+                case .again: return try put(data, .nothing)
                 case .same:
-                    guard let stamp else { return try put(data, .replace) }
+                    guard let stamp else { return try put(data, .nothing) }
                     return try put(data, .this(stamp), keepOld)
                 // What the other program wrote is kept in the earlier versions
                 case .over: return try put(data, .this(try keeper.open(u).1), true)
@@ -258,14 +264,15 @@ import UniformTypeIdentifiers
             desk.note(u)
             if d === current { window?.title = d.title }
             window?.isDocumentEdited = docs.contains(where: \.isChanged)
-            if how == .new { d.page.lookAgain(); refreshFolder() }
+            if how == .new || how == .again { d.page.lookAgain(); refreshFolder() }
             return true
         } catch {
             let isSafe = d.isSafe ? "Your text is in a safety copy." : "Your text is still here."
             switch error as? Trouble {
             case .changed?: askAboutChange(d)
+            case .taken? where how != .new: askAboutChange(d)
             case .missing? where how != .new:
-                d.say("The file is not there any more", "“\(u.lastPathComponent)” was moved or deleted. \(isSafe)", kind: .warning, key: "save", actions: [.init(title: "Save It There Again") { [weak self] in Task { d.isStale = false; _ = await self?.write(d, to: u, .new) } }, .init(title: "Save As…") { [weak self] in Task { _ = await self?.saveAs(d) } }])
+                d.say("The file is not there any more", "“\(u.lastPathComponent)” was moved or deleted. \(isSafe)", kind: .warning, key: "save", actions: [.init(title: "Save It There Again") { [weak self] in Task { d.isStale = false; _ = await self?.write(d, to: u, .again) } }, .init(title: "Save As…") { [weak self] in Task { _ = await self?.saveAs(d) } }])
             case .letters(let s)?:
                 d.say("Not saved yet", "This file is written in \(letters.name), which has no sign for \(s). \(isSafe)", kind: .warning, key: "save", actions: [.init(title: "Save as UTF-8") { [weak self] in Task { _ = await self?.write(d, to: u, how, letters: Letters()) } }])
             default: d.say("Not saved", "\(words(error)) \(isSafe)", kind: .warning, key: "save", actions: [.init(title: "Save As…") { [weak self] in Task { _ = await self?.saveAs(d) } }])
@@ -279,9 +286,9 @@ import UniformTypeIdentifiers
     private func askAboutChange(_ d: Doc) {
         d.isStale = true
         guard let f = d.file else { return }
-        d.say("“\(d.title)” was changed by another program", d.isChanged ? "You have changes, too. Which text do you want to go on with? The other one is kept in Earlier Versions." : "Do you want to see what is in it now?", kind: .warning, key: "changed", actions: [
-            .init(title: "Read Again") { [weak self] in Task { await self?.readAgain(d) } },
-            .init(title: "Save Mine Over It") { [weak self] in Task { _ = await self?.write(d, to: f, .over) } },
+        d.say("“\(d.title)” was changed by another program", d.isChanged ? "You have changes, too. Which text do you want to go on with? The other one is kept in Earlier Versions." : "Do you want to see what is in it now? The text in this window is kept in Earlier Versions then.", kind: .warning, key: "changed", actions: [
+            .init(title: "Read Again") { [weak self] in Task { await self?.readAgain(d) } }] + (d.why != nil ? [] : [
+            .init(title: "Save Mine Over It") { [weak self] in Task { _ = await self?.write(d, to: f, .over) } }]) + [
             .init(title: "Save As…") { [weak self] in Task { _ = await self?.saveAs(d) } }], canClose: true)
     }
     /// Takes the file as it is now. What was in the window is kept in the earlier versions.
@@ -290,11 +297,12 @@ import UniformTypeIdentifiers
         d.editor.finish()
         d.isSaving = true
         defer { d.isSaving = false }
-        let keeper = desk.keeper, r = d.revision, old = d.isChanged ? d.all : nil, name = d.title, place = d.editor.selectedRange().location
+        let keeper = desk.keeper, r = d.revision, old = d.all, name = d.title, place = d.editor.selectedRange().location
         do {
             let (n, s) = try await apart { () -> (Letters.Read, Stamp) in
                 let (data, s) = try keeper.open(f), n = try Letters.read(data)
-                if let old { try keeper.keep(try Letters().write(old), name: name) }
+                // Also when it was saved: the file has something else now, and this may be the only copy
+                if !old.isEmpty, old != n.text { try keeper.keep(try Letters().write(old), name: name) }
                 return (n, s)
             }
             // Written on meanwhile: that is not in the earlier versions
@@ -304,6 +312,7 @@ import UniformTypeIdentifiers
             d.editor.restyle()
             d.editor.showPlace(min(place, d.storage.length)..<min(place, d.storage.length))
             d.close("changed"); d.close("save"); d.close("why")
+            if find.isOpen, d === current { findSoon() }
             if let why = d.why { d.say("This text can only be read", why, kind: .warning, key: "why") }
             window?.isDocumentEdited = docs.contains(where: \.isChanged)
             return true
@@ -574,6 +583,7 @@ import UniformTypeIdentifiers
     func made(_ kind: Kind, _ d: Doc) async throws -> Data {
         d.editor.finish()
         await d.caughtUp()
+        guard !d.isGone else { throw Trouble.refused("The tab was closed.") }
         let text = d.all, paper = d.paper, k = desk.kept, style = desk.style, rules = rules(d)
         let title = PageWriter.title(text, paper, else: d.file?.deletingPathExtension().lastPathComponent ?? d.title)
         return try await apart {
@@ -640,6 +650,7 @@ import UniformTypeIdentifiers
     func copyFormatted(_ d: Doc) async {
         d.editor.finish()
         await d.caughtUp()
+        guard !d.isGone else { return }
         let r = d.editor.selectedRange(), text = r.length > 0 ? d.units(r.swift) : d.all, whole = d.paper.references, style = desk.style, rules = rules(d)
         let made = await apart { () -> Handed<(NSAttributedString, String)> in
             let p = Paper(text, knowing: whole), budget = Pictures.Budget()

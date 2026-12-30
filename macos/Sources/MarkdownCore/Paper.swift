@@ -23,6 +23,8 @@ public final class Top: Sendable {
     var isTable: Bool { if case .table = blocks.first?.kind { true } else { false } }
     let links: [(String, Target)]
     let notes: [String]
+    /// Notes stand in it, or it refers to some.
+    public var hasNotes: Bool { !notes.isEmpty || !facts.notes.isEmpty }
     init(blocks: [Block], links: [(String, Target)], notes: [String], facts: Facts) { self.blocks = blocks; self.links = links; self.notes = notes; self.facts = facts }
 }
 

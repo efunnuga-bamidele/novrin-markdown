@@ -99,7 +99,7 @@ import MarkdownCore
         let old = a..<shown.count - b, now = a..<new.count - b
         let from = now.isEmpty ? 0 : paper.starts[now.lowerBound], to = now.isEmpty ? 0 : paper.range(now.upperBound - 1).upperBound
         // The numbers of notes may be others now
-        let touchesNotes = shown[old].contains { !$0.facts.notes.isEmpty } || new[now].contains { !$0.facts.notes.isEmpty }
+        let touchesNotes = shown[old].contains(where: \.hasNotes) || new[now].contains(where: \.hasNotes)
         if touchesNotes, !isNew, !paper.notes.isEmpty, a > 0 || b > 0 { generation = -1; follow(); return }
         if to - from > 60_000 { make(); return }
         generation = doc.generation
@@ -113,8 +113,9 @@ import MarkdownCore
         for n in now { pics.now = []; let t = r.top(n, offset: from); s.append(t); l.append(t.length); note(new[n], pics.now) }
         let at = lengths[..<a].reduce(0, +), gone = lengths[old].reduce(0, +)
         own.beginEditing()
-        if hasNotes || !paper.notes.isEmpty {
-            // Notes are few: all of them again
+        if (hasNotes || !paper.notes.isEmpty) && (touchesNotes || isNew || notesLength < 20_000) {
+            // Notes are few: all of them again. When they are many, only if they are concerned.
+            notesRevision = doc.revision
             var q = Render(doc.all, paper, options, picture: pics.state)
             pics.now = []
             let t = q.notes()
@@ -130,6 +131,8 @@ import MarkdownCore
         load(pics.unknown)
     }
     private var notePictures: Set<String> = []
+    /// Marks in notes are places in the text of this revision.
+    private var notesRevision = 0
     private func note(_ t: Top, _ s: Set<String>) { if !s.isEmpty { askers[ObjectIdentifier(t)] = s } }
 
     /// Notes which pictures are asked for while a part is made.
@@ -153,7 +156,7 @@ import MarkdownCore
             // Taking over a long page can be felt, so it waits for a moment without typing
             while !shown.isEmpty, !Task.isCancelled { let r = doc.revision; try? await Task.sleep(for: .milliseconds(500)); if r == doc.revision, !doc.isBehind { break } }
             guard !Task.isCancelled, !isGone else { return }
-            let text = doc.all, paper = doc.paper, options = options, known = pictures, g = doc.generation
+            let text = doc.all, paper = doc.paper, options = options, known = pictures, g = doc.generation, revision = doc.revision
             let m = await apart { () -> Handed<(NSTextStorage, [Int], [(Int, Set<String>)], Int, Set<String>, Set<String>)> in
                 let pics = Asked(known)
                 var r = Render(text, paper, options, picture: pics.state), l: [Int] = [], asked: [(Int, Set<String>)] = []
@@ -174,7 +177,7 @@ import MarkdownCore
             setSelectedRange(NSRange(location: 0, length: 0))
             own = m.0
             layout.replaceTextStorage(own)
-            shown = paper.tops; lengths = m.1; origins = paper.starts; notesLength = m.3; hasNotes = m.3 > 0; notePictures = m.4; generation = g
+            shown = paper.tops; lengths = m.1; origins = paper.starts; notesLength = m.3; hasNotes = m.3 > 0; notesRevision = revision; notePictures = m.4; generation = g
             askers = [:]
             for (n, s) in m.2 { note(paper.tops[n], s) }
             load(m.5)
@@ -302,8 +305,11 @@ import MarkdownCore
             guard !doc.isBehind, !isMaking, shown.count == doc.paper.tops.count else { return true }
             var n = 0, at = 0
             while n < lengths.count, place >= at + lengths[n] { at += lengths[n]; n += 1 }
-            // In a note everything is made again with each change
-            guard n < shown.count else { doc.model?.tick(doc, t); return true }
+            guard n < shown.count else {
+                // Many notes are not made again with each change. Then first this, and the next click counts.
+                if notesRevision == doc.revision { doc.model?.tick(doc, t) } else { generation = -1; follow() }
+                return true
+            }
             guard shown[n] === doc.paper.tops[n] else { return true }
             doc.model?.tick(doc, t - origins[n] + doc.paper.starts[n])
             return true

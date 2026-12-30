@@ -363,7 +363,7 @@ import UniformTypeIdentifiers
         clearFound()
         found = all; mark = now
         for r in all.prefix(3_000) where r.upperBound <= doc.storage.length { layout.addTemporaryAttribute(.backgroundColor, value: NSColor.systemYellow.withAlphaComponent(r == now ? 0.6 : 0.25), forCharacterRange: NSRange(r)) }
-        if let now, !all.prefix(3_000).contains(now) { layout.addTemporaryAttribute(.backgroundColor, value: NSColor.systemYellow.withAlphaComponent(0.6), forCharacterRange: NSRange(now)) }
+        if let now, now.upperBound <= doc.storage.length, !all.prefix(3_000).contains(now) { layout.addTemporaryAttribute(.backgroundColor, value: NSColor.systemYellow.withAlphaComponent(0.6), forCharacterRange: NSRange(now)) }
     }
     func clearFound() {
         found = []; mark = nil

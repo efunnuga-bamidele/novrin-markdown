@@ -84,6 +84,26 @@ import Testing
         let old = try FileManager.default.contentsOfDirectory(at: place.file("earlier"), includingPropertiesForKeys: nil)
         #expect(try old.map { try Data(contentsOf: $0) } == [Data("one".utf8)])
     }
+    /// Other programs see by the date that the file was changed.
+    @Test func newDate() throws {
+        let f = place.file("a.md")
+        try Data("one".utf8).write(to: f)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000_000_000)], ofItemAtPath: f.path)
+        let k = Keeper()
+        _ = try k.save(Data("two".utf8), to: f, before: .this(try k.open(f).1))
+        let d = try #require(try FileManager.default.attributesOfItem(atPath: f.path)[.modificationDate] as? Date)
+        #expect(abs(d.timeIntervalSinceNow) < 600, "\(d)")
+    }
+    /// A name may have 255 bytes. The kept version needs room for its date.
+    @Test func longNames() throws {
+        for n in [String(repeating: "あ", count: 80) + ".md", String(repeating: "👨‍👩‍👧", count: 13) + ".md", "a." + String(repeating: "b", count: 240)] {
+            let f = place.file(n), k = Keeper(earlier: place.file("earlier"))
+            try Data("one".utf8).write(to: f)
+            _ = try k.save(Data("two".utf8), to: f, before: .this(try k.open(f).1), keepOld: true)
+            #expect(try Data(contentsOf: f) == Data("two".utf8))
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: place.file("earlier").path).count == 3)
+    }
     @Test func neverOverSomethingElse() throws {
         let f = place.file("a.md")
         try Data("one".utf8).write(to: f)

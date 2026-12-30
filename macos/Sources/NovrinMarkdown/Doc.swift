@@ -96,12 +96,15 @@ import Observation
         savedRevision = revision; safeRevision = revision; isChanged = false
         editor.isEditable = why == nil
     }
-    private func fill(_ u: [UInt16]) {
+    private func fill(_ given: [UInt16]) {
         reading?.cancel(); reading = nil; since = nil; isBehind = false
         undo.removeAllActions()
         isFilling = true
-        storage.setAttributedString(NSAttributedString(string: String(decoding: u, as: UTF16.self), attributes: editor.base))
+        storage.setAttributedString(NSAttributedString(string: String(decoding: given, as: UTF16.self), attributes: editor.base))
         isFilling = false
+        // The text on the screen is what will be saved. Should macOS have changed a sign, it must not be.
+        let u = all
+        if u != given, why == nil { why = "macOS shows some of its signs differently, so it could not be saved as it is." }
         editor.renew()
         revision += 1
         if u.count <= 60_000 { paper = Paper(u); settle() } else { paper = Paper(); isBehind = true; readAll() }
@@ -118,7 +121,10 @@ import Observation
             let a = min(s.old.lowerBound, old.lowerBound), end = max(s.old.lowerBound + s.count, old.upperBound), oldEnd = end - s.count + s.old.count
             since = (a..<oldEnd, end - a + delta)
         } else if isBehind { since = (old, range.length) } else if let c = paper.edit(old, count: range.length, read: { units($0) }) {
-            if c.isWide { generation += 1; editor.repaint() } else if !paper.starts.isEmpty { let n = min(c.old.lowerBound, paper.starts.count - 1), m = min(max(c.old.lowerBound + c.count - 1, n), paper.starts.count - 1); editor.repaint(paper.range(n).lowerBound..<paper.range(m).upperBound) }
+            if c.isWide {
+                // What a definition changes may stand anywhere
+                if storage.length <= 60_000 { paper = Paper(all); generation += 1; editor.repaint() } else { isBehind = true; readAll() }
+            } else if !paper.starts.isEmpty { let n = min(c.old.lowerBound, paper.starts.count - 1), m = min(max(c.old.lowerBound + c.count - 1, n), paper.starts.count - 1); editor.repaint(paper.range(n).lowerBound..<paper.range(m).upperBound) }
         } else { isBehind = true; readAll() }
     }
     /// After every change by the user, when the text view is done with it.
@@ -140,7 +146,7 @@ import Observation
             paper = p
             if let s = since {
                 since = nil
-                guard paper.edit(s.old, count: s.count, read: { units($0) }) != nil else { readAll(); return }
+                guard let c = paper.edit(s.old, count: s.count, read: { units($0) }), !c.isWide else { readAll(); return }
             }
             isBehind = false
             generation += 1
@@ -180,8 +186,10 @@ import Observation
     /// Puts the text into the safety copy when it is newer.
     func copyNow() {
         guard isChanged, !isGone, safeRevision != revision, let box = desk.safety else { return }
+        copying += 1
         let u = all, r = revision, copy = SafetyCopy(file: file, stamp: stamp, title: title, letters: letters, lineEnd: lineEnd), id = id.uuidString, before = copies
         copies = Task {
+            defer { copying -= 1 }
             await before?.value
             guard !isGone else { return }
             do {
@@ -194,8 +202,12 @@ import Observation
     private func dropCopy() {
         guard let box = desk.safety else { return }
         let id = id.uuidString, before = copies
-        copies = Task { await before?.value; await apart { box.remove(id) } }
+        copying += 1
+        copies = Task { await before?.value; await apart { box.remove(id) }; copying -= 1 }
     }
+    @ObservationIgnored private var copying = 0
+    /// Nothing is lost or left behind when the app goes now.
+    var isDone: Bool { !isChanged && !isSaving && copying == 0 }
     var isSafe: Bool { !isChanged || safeRevision == revision }
     func copiesDone() async { await copies?.value }
 

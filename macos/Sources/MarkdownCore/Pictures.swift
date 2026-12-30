@@ -11,6 +11,7 @@ public enum Pictures {
         public var file, folder: URL?
         /// Paths the user said yes to.
         public var allowed: Set<String>
+        var home = FileManager.default.homeDirectoryForCurrentUser
         public init(file: URL?, folder: URL?, allowed: Set<String> = []) { self.file = file; self.folder = folder; self.allowed = allowed }
     }
     public enum Place: Equatable, Sendable { case web, file(URL), outside(URL), nowhere }
@@ -27,8 +28,10 @@ public enum Pictures {
         guard Links.place(real.path, from: nil) != nil else { return .nowhere }
         if rules.allowed.contains(u.path) { return .file(real) }
         for f in [rules.file?.deletingLastPathComponent(), rules.folder] {
-            // A file at the very top of the disk or in the home folder does not open everything below
-            if let r = f?.resolvingSymlinksInPath().standardizedFileURL.path, r != "/", real.path.hasPrefix(r + "/") { return .file(real) }
+            guard let r = f?.resolvingSymlinksInPath().standardizedFileURL.path else { continue }
+            // A file in the home folder, or above it, does not open everything below, only what lies right beside it
+            let home = rules.home.resolvingSymlinksInPath().standardizedFileURL.path
+            if r == "/" || r == "/Volumes" || home == r || home.hasPrefix(r + "/") { if real.deletingLastPathComponent().path == r { return .file(real) } } else if real.path.hasPrefix(r + "/") { return .file(real) }
         }
         return .outside(u)
     }

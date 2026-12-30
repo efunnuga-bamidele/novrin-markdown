@@ -97,7 +97,7 @@ import PDFKit
         }
         let only = ProcessInfo.processInfo.environment["NOVRIN_SPEED"] ?? ""
         if only.isEmpty, let d = await open("small.md", Demo.text) { await measure("small", d, [40, 700]) }
-        for (n, s) in [("5 MB.md", Demo.long(5_000_000)), ("line 100 KB.md", String(repeating: "word and more ", count: 7_000)), ("one block 2 MB.md", String(repeating: "- a point in one long list with **some** words\n", count: 42_000)), ("code 1 MB.md", "```swift\n" + String(repeating: "let number = 12 // a remark\n", count: 37_000) + "```\n")] where only.isEmpty || only.split(separator: "|").contains(where: { n.hasPrefix($0) }) {
+        for (n, s) in [("5 MB.md", Demo.long(5_000_000)), ("line 100 KB.md", String(repeating: "word and more ", count: 7_000)), ("one block 2 MB.md", String(repeating: "- a point in one long list with **some** words\n", count: 42_000)), ("20,000 notes.md", (0..<20_000).map { "Text \($0)[^n\($0)].\n\n[^n\($0)]: Note \($0)\n\n" }.joined()), ("code 1 MB.md", "```swift\n" + String(repeating: "let number = 12 // a remark\n", count: 37_000) + "```\n")] where only.isEmpty || only.split(separator: "|").contains(where: { n.hasPrefix($0) }) {
             guard let d = await open(n, s) else { continue }
             let k = d.storage.length
             await measure(n, d, [100, k / 2, k - 50])

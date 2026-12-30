@@ -58,6 +58,9 @@ import NovrinUI
     func windowShouldClose(_ sender: NSWindow) -> Bool { NSApp.terminate(nil); return false }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let model, !model.docs.isEmpty else { return .terminateNow }
+        // Without open work nothing may hold up logging out
+        model.docs.forEach { $0.editor.finish() }
+        if model.docs.allSatisfy(\.isDone) { return .terminateNow }
         guard !isQuitting else { return .terminateCancel }
         isQuitting = true
         // Not terminateLater: that would stop the window's own questions from being drawn on some systems

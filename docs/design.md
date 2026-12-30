@@ -11,7 +11,7 @@ These come before every feature. When a rule and a feature disagree, the feature
 1. **What was not touched stays byte for byte the same**: line ends (also mixed ones), character set, marks at the start of the file, spaces at line ends, a missing last line end. The text in the window *is* the text of the file, sign for sign; nothing is ever written anew from the parsed document.
 2. **A file that cannot be written back exactly is only read.** On opening, the text is turned back into bytes and compared. When they differ, or when the file is damaged text, the app shows it, says why, and does not let it be changed.
 3. **Saving never leaves half a file.** The new contents go into a hidden file next to the old one, are sent to the disk, read back and compared, and are swapped in with one step. Rights, tags and other marks go along.
-4. **Only the file that was read is replaced.** The app remembers what it read or wrote last (a SHA-256) and looks once more right at the swap. When something else is there, the swap is taken back and the app asks. "Read Again" takes over the whole file; the text it replaces is kept in `Earlier versions`.
+4. **Only the file that was read is replaced.** The app remembers what it read or wrote last (a SHA-256) and looks once more right at the swap. When something else is there, the swap is taken back and the app asks. "Read Again" takes over the whole file; the text it replaces is kept in `Earlier versions`, also when it had been saved. A file that may only be read is never written over.
 5. **Files are written only on ⌘S.** One second after a change the text goes into a safety copy in the app's own folder. After a crash these open again, and each says which file it belongs to.
 6. **The file as it was when opened is kept** in `Earlier versions` before the first change goes into it. The newest 60 are kept.
 7. **Files come from strangers.** Nothing in a file is ever run, loaded from the web or followed by itself. HTML is shown as text. Limits are below: on size, and also on work.
@@ -23,6 +23,10 @@ These come before every feature. When a rule and a feature disagree, the feature
 - **Line ends** are kept as they are. A new line gets the kind the file uses most.
 - When a sign is written that the old character set does not have, the app asks before it saves the file as UTF-8.
 - **Limits**: 50 MB. A file in which one line is longer than 200,000 signs is opened for reading only, because macOS lays out such lines too slowly to write in them.
+
+**Known and left**
+- A file with several hard links is parted from its other names when it is saved, as with every program that saves in one step.
+- When the Mac loses power in the very moment between the swap and the cleaning up, a hidden file ending in `.novrin-partial` stays beside the text. It is not deleted later, because it may be the only copy of something.
 
 ## Markdown
 
@@ -62,7 +66,7 @@ One window. On the left the folder, the outline or the search; above the text th
 
 - **Editor**: an AppKit text view (TextKit 1, laid out only where it is seen). Signs are pale, headings and strong words are bold, all in one size, so nothing jumps while writing. Focus on the sentence or paragraph, typewriter mode, line width, font and size, light and dark.
 - **Preview**: a second text view, made by us from the parsed document; no web view. It scrolls along by blocks.
-- **Pictures** in the preview come only from the folder of the file or the open folder. Others are named with a button to show them; the choice is kept. From the web nothing is fetched. At most 50 MB and 100 million pixels, drawn at the size that is needed.
+- **Pictures** in the preview come only from the folder of the file or the open folder. A file in the home folder opens only what lies right beside it, not everything below. Others are named with a button to show them; the choice is kept. From the web nothing is fetched. At most 50 MB and 100 million pixels, drawn at the size that is needed.
 - **Links**: `#heading` jumps, a link to a Markdown file opens it in a tab, a web or mail link asks with its full address, anything else is only shown in the Finder after a question.
 
 **Help while writing**: ↩ goes on with a list, a task, a quote; on an empty point it ends it. Tab moves a point deeper; in a table it goes to the next cell and lines the table up. ⌘B, ⌘I, ⌘K, headings up and down. Pictures that are dropped or pasted are copied beside the file or linked, as set. Every one of these is one step of undo.

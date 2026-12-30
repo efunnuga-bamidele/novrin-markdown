@@ -83,3 +83,22 @@ import Testing
         }
     }
 }
+
+/// The texts that are made to take long, through everything that comes after the parser.
+@Suite struct NastyOutputTests {
+    @Test(arguments: 0..<4) func nothingHangs(part: Int) throws {
+        for (n, t) in NastyTests.texts.enumerated() where n % 4 == part {
+            let u = Array(t.1(60_000).utf16), p = Paper(u), clock = ContinuousClock()
+            func quick(_ what: String, _ f: () throws -> Void) rethrows {
+                let time = try clock.measure { try autoreleasepool { try f() } }
+                if time > .milliseconds(700) { print("SLOW \(what) \(t.0) \(time)") }
+                #expect(time < .seconds(15), "\(what) \(t.0)")
+            }
+            quick("colours") { for n in p.tops.indices { let r = p.range(n); _ = Painter.spots(Array(u[r]), offset: r.lowerBound, p, n, within: 0..<u.count) } }
+            quick("page") { var r = Render(u, p, .init()) { _ in .web }; _ = r.all() }
+            try quick("word") { _ = try WordWriter.write(u, p, .clean, title: "t") { _ in nil } }
+            let few = Array(t.1(20_000).utf16)
+            try quick("pdf") { _ = try Pager.pdf(few, Paper(few), .init(), .init()) { _ in .web } }
+        }
+    }
+}

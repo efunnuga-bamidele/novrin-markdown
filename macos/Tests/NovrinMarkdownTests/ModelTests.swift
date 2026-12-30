@@ -146,4 +146,112 @@ import Testing
         var seen: [String: Command] = [:]
         for c in Command.allCases where !c.keys.isEmpty { #expect(seen[c.keys] == nil, "\(c.keys): \(c) and \(seen[c.keys]!)"); seen[c.keys] = c }
     }
+
+    // MARK: Found by the review
+
+    func press(_ title: String, _ d: Doc) throws { try #require(d.notices.flatMap(\.actions).first { $0.title == title }, "\(title)").run() }
+    func kept(_ b: Bench) -> [String] { ((try? FileManager.default.contentsOfDirectory(at: b.root.appendingPathComponent("data/Earlier versions"), includingPropertiesForKeys: nil)) ?? []).map(b.read) }
+
+    /// The window has the only copy of what was saved last, when another program puts something else into the file.
+    @Test func readAgainKeepsWhatWasSaved() async throws {
+        let b = Bench(), u = b.file("a.md", "one\n"), d = try await b.open(u)
+        b.write(d, "two "); #expect(await b.model.save(d))
+        b.write(d, "three "); #expect(await b.model.save(d))
+        try Data("theirs\n".utf8).write(to: u)
+        #expect(await b.model.readAgain(d))
+        #expect(d.text as String == "theirs\n")
+        #expect(kept(b).contains("three two one\n"), "\(kept(b))")
+    }
+    /// A file that may only be read is never written, by no way.
+    @Test func onlyReadIsNeverWritten() async throws {
+        let b = Bench(), u = b.root.appendingPathComponent("a.md"), bytes = Data("gut ä ö ü ".utf8) + Data([0xFF]) + Data(" weiter".utf8)
+        try bytes.write(to: u)
+        let d = try await b.open(u)
+        #expect(d.why != nil)
+        let other = bytes + Data(" more".utf8)
+        try other.write(to: u)
+        b.model.look()
+        await b.until { !d.isLooking }
+        if let a = d.notices.flatMap(\.actions).first(where: { $0.title == "Save Mine Over It" }) { a.run(); try await Task.sleep(for: .milliseconds(300)) }
+        #expect(try Data(contentsOf: u) == other)
+        #expect(await b.model.save(d, to: u) == false)
+        #expect(try Data(contentsOf: u) == other)
+    }
+    /// The file was gone, and then another one was there before the user pressed the button.
+    @Test func saveThereAgainAsks() async throws {
+        let b = Bench(), u = b.file("a.md", "one\n"), d = try await b.open(u)
+        b.write(d, "two ")
+        try FileManager.default.removeItem(at: u)
+        #expect(await b.model.save(d) == false)
+        try Data("new and unknown\n".utf8).write(to: u)
+        try press("Save It There Again", d)
+        await b.until { d.notices.contains { $0.key == "changed" } || !d.isChanged }
+        #expect(b.read(u) == "new and unknown\n" && d.isChanged)
+        try FileManager.default.removeItem(at: u)
+        #expect(await b.model.save(d) == false)
+        try press("Save It There Again", d)
+        await b.until { !d.isChanged }
+        #expect(b.read(u) == "two one\n")
+    }
+    /// Definitions change what is far away from them.
+    @Test func definitionsReachEverywhere() async throws {
+        for long in [false, true] {
+            let b = Bench(), d = b.model.newTab()
+            b.write(d, "# See [r]\n\nx[^b] y[^a]\n\nend\n" + (long ? "\n" + Demo.long(80_000) : ""))
+            func fits(_ what: String) async {
+                await d.caughtUp()
+                let whole = Paper(d.all)
+                #expect(d.paper.notes == whole.notes && d.paper.headings == whole.headings, "\(what)")
+                #expect(HTMLWriter.write(d.all, d.paper, .init()) == HTMLWriter.write(d.all, whole, .init()), "\(what)")
+            }
+            b.write(d, "\n[^a]: one\n", at: d.storage.length); await fits("a")
+            b.write(d, "\n[^b]: two\n", at: d.storage.length); await fits("b")
+            b.write(d, "\n[r]: http://e.org\n", at: d.storage.length); await fits("r")
+            d.undo.undo(); await fits("undone")
+        }
+    }
+    /// What was found in one text is not looked for in another.
+    @Test func foundPlacesStayInTheirText() async throws {
+        let b = Bench(), x = b.model.newTab()
+        b.write(x, String(repeating: "word ", count: 2_000))
+        let y = b.model.newTab()
+        b.write(y, "short")
+        b.model.currentID = x.id
+        b.model.find.words = "word"; b.model.find.with = "no"; b.model.find.isOpen = true
+        await b.model.findAll()
+        #expect(b.model.find.places.count == 2_000)
+        b.model.currentID = y.id
+        #expect(b.model.find.places.isEmpty && b.model.find.now == nil)
+        b.model.currentID = x.id
+        await b.until { b.model.find.places.count == 2_000 }
+    }
+    @Test func foundPlacesGoWithReadAgain() async throws {
+        let b = Bench(), u = b.file("a.md", "aa word word\n"), d = try await b.open(u)
+        b.model.find.words = "word"; b.model.find.isOpen = true
+        await b.model.findAll()
+        try Data("no such thing here\n".utf8).write(to: u)
+        #expect(await b.model.readAgain(d))
+        #expect(b.model.find.places.isEmpty)
+    }
+    /// The text view must not change a sign, however strange it is.
+    @Test func strangeSignsStay() async throws {
+        let b = Bench(), s = "a\u{FFFC}b\u{FEFF}c\u{2028}d\u{2029}e\rf\r\ng\n\rh\u{85}i\u{C}j\u{200E}k\u{1F468}\u{200D}\u{1F469}l e\u{301} \u{FFFD}\u{7F}\u{1B}\t\n"
+        let u = b.file("a.md", s), d = try await b.open(u)
+        #expect(d.all == Array(s.utf16) && d.why == nil)
+        b.write(d, "x"); #expect(await b.model.save(d))
+        #expect(try Data(contentsOf: u) == Data(("x" + s).utf8))
+        let zero = b.root.appendingPathComponent("z.md"), l = Letters(.utf16Little, hasMark: true), t = Array("a\0b\r\n".utf16)
+        try l.write(t).write(to: zero)
+        let z = try await b.open(zero)
+        #expect(z.all == t)
+    }
+    /// A tab closed while its long text is still read gives no export, and nothing falls over.
+    @Test func closedDuringExport() async throws {
+        let b = Bench(), d = try await b.open(b.file("long.md", Demo.long(700_000)))
+        #expect(d.isBehind)
+        let made = Task { try await b.model.made(.html, d) }
+        await Task.yield()
+        #expect(await b.model.close(d))
+        await #expect(throws: Trouble.self) { _ = try await made.value }
+    }
 }

@@ -54,6 +54,13 @@ private func docx(_ s: String, _ p: (String) -> Pictures.File? = { _ in nil }) t
 }
 
 @Suite struct PageTests {
+    /// One picture, mentioned very often, must not make a page of many gigabytes.
+    @Test func picturesHaveALimit() {
+        let u = Array(String(repeating: "![name](a.png) ", count: 50).utf16)
+        var o = PageWriter.Options(); o.mostPictures = 15_000
+        let p = PageWriter.write(u, Paper(u), .clean, title: "", o) { _ in Pictures.File(data: Data(count: 3_000), ending: "png", mime: "image/png", size: .zero) }
+        #expect(p.components(separatedBy: "src=\"data:").count - 1 == 3 && p.components(separatedBy: "class=\"missing\"").count - 1 == 47)
+    }
     private func page(_ s: String, _ o: PageWriter.Options = .init()) -> String { let u = Array(s.utf16), p = Paper(u); return PageWriter.write(u, p, .clean, title: PageWriter.title(u, p, else: "file"), o) { $0 == "p.png" ? Pictures.File(data: Data([1]), ending: "png", mime: "image/png", size: .zero) : nil } }
     @Test func nothingRunsOrLoads() {
         let s = "# T\n\n<script>alert(1)</script>\n\n<img src=x onerror=alert(1)>\n\na <b onclick=x>b</b> [j](javascript:alert(1)) [d](data:text/html,x) [v]( vbscript:x) [jj](java&#10;script:x) ![w](https://a.org/i.png \"\\\"><script>\") ![p](p.png) ![o](../o.png)\n\n```\"><script>\nx</code><script>\n```\n\n[^1]: <iframe>\n"
@@ -108,6 +115,18 @@ private func docx(_ s: String, _ p: (String) -> Pictures.File? = { _ in nil }) t
         guard case .file = Pictures.place("../out.png", Pictures.Rules(file: f, folder: nil, allowed: [place.file("out.png").standardizedFileURL.path])) else { Issue.record("allowed"); return }
         #expect(Pictures.place("a.png", Pictures.Rules(file: nil, folder: nil)) == .nowhere)
     }
+    /// A stranger's text in the home folder must not reach everything in it.
+    @Test func homeFolderIsNotOpen() throws {
+        let home = place.file("home"), manager = FileManager.default
+        try manager.createDirectory(at: home.appendingPathComponent("Pictures"), withIntermediateDirectories: true)
+        for n in ["Pictures/a.png", "beside.png"] { try picture(3, 3).write(to: home.appendingPathComponent(n)) }
+        for (f, d) in [(home.appendingPathComponent("x.md"), nil), (place.file("x.md"), nil), (home.appendingPathComponent("Pictures/x.md"), home)] as [(URL, URL?)] {
+            var r = Pictures.Rules(file: f, folder: d); r.home = home
+            if case .outside = Pictures.place(home.appendingPathComponent("Pictures/a.png").path, r) { #expect(d == nil) } else { #expect(d != nil) }
+        }
+        var r = Pictures.Rules(file: home.appendingPathComponent("x.md"), folder: nil); r.home = home
+        if case .file = Pictures.place("beside.png", r) {} else { Issue.record("beside") }
+    }
     @Test func kinds() throws {
         try Data("<svg/>".utf8).write(to: place.file("a.png"))
         #expect(throws: Trouble.self) { try Pictures.load(place.file("a.png")) }
@@ -130,6 +149,12 @@ private func docx(_ s: String, _ p: (String) -> Pictures.File? = { _ in nil }) t
 }
 
 @Suite struct FolderTests {
+    /// macOS stops a pattern that needs too much memory. Then what was found is not all, and that is said.
+    @Test func patternThatNeedsTooMuch() throws {
+        let t = "bbc " + String(repeating: "ab", count: 2_000_000) + " abc"
+        let f = try Finder("(?:a|b)+c", isPattern: true).find(t, seconds: 20)
+        #expect(f.places.count == 2 || f.isLate, "\(f)")
+    }
     let place = Place()
     @Test func listsAndFinds() throws {
         let m = FileManager.default
@@ -166,5 +191,23 @@ private func docx(_ s: String, _ p: (String) -> Pictures.File? = { _ in nil }) t
         let start = ContinuousClock.now, f = try Finder("(a+)+$", isPattern: true).find(String(repeating: "a", count: 40) + "!", seconds: 0.5)
         #expect(ContinuousClock.now - start < .seconds(20))
         #expect(f.isLate || f.places.isEmpty)
+    }
+}
+
+@Suite struct RepeatedPictureTests {
+    /// In PDF and Word files a picture is in there once, however often it is shown.
+    @Test func once() throws {
+        var dice = Dice(3)
+        let c = CGContext(data: nil, width: 300, height: 300, bitsPerComponent: 8, bytesPerRow: 1_200, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        for k in 0..<360_000 { c.data!.storeBytes(of: UInt8.random(in: 0...255, using: &dice), toByteOffset: k, as: UInt8.self) }
+        let place = Place(), f = place.file("a.png"), png = NSBitmapImageRep(cgImage: c.makeImage()!).representation(using: .png, properties: [:])!
+        try png.write(to: f)
+        let file = try Pictures.export(f), state = PictureState.ready(try Pictures.load(f))
+        func sizes(_ n: Int) throws -> (Int, Int) {
+            let u = Array(String(repeating: "![](a.png)\n\n", count: n).utf16), p = Paper(u)
+            return (try Pager.pdf(u, p, .init(), .init()) { _ in state }.count, try WordWriter.write(u, p, .clean, title: "") { _ in file }.count)
+        }
+        let one = try sizes(1), many = try sizes(20)
+        #expect(many.0 < one.0 * 2 && many.1 < one.1 * 2, "\(one) \(many)")
     }
 }

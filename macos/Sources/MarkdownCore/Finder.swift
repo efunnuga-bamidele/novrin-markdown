@@ -31,11 +31,13 @@ public struct Finder: Sendable, Equatable {
         var f = Found()
         guard !words.isEmpty else { return f }
         let x = try expression(), end = ContinuousClock.now + .seconds(seconds), n = text.utf16.count
-        x.enumerateMatches(in: text, options: [.reportProgress, .withTransparentBounds, .withoutAnchoringBounds], range: range.map { NSRange(location: $0.lowerBound, length: $0.count) } ?? NSRange(location: 0, length: n)) { m, flags, stop in
+        x.enumerateMatches(in: text, options: [.reportProgress, .reportCompletion, .withTransparentBounds, .withoutAnchoringBounds], range: range.map { NSRange(location: $0.lowerBound, length: $0.count) } ?? NSRange(location: 0, length: n)) { m, flags, stop in
             if let m, m.range.length > 0 {
                 if f.places.count >= most { f.isCut = true; stop.pointee = true; return }
                 f.places.append(m.range.location..<NSMaxRange(m.range))
             }
+            // macOS gives up when a pattern needs too much memory, and what was found until then is not all
+            if flags.contains(.internalError) { f.isLate = true; stop.pointee = true; return }
             if flags.contains(.progress) || f.places.count % 64 == 0, ContinuousClock.now > end { f.isLate = true; stop.pointee = true }
         }
         return f

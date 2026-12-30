@@ -7,6 +7,8 @@ public enum PageWriter {
         public var usesHTML = false
         /// Pictures from the web are loaded when somebody opens the page.
         public var loadsWeb = false
+        /// How much all pictures together may take. Each mention writes its picture again; the rest are only named.
+        var mostPictures = 400_000_000
         public init() {}
     }
 
@@ -28,12 +30,13 @@ public enum PageWriter {
     public static func write(_ text: [UInt16], _ paper: Paper, _ style: PageStyle, title: String, _ options: Options, picture: (String) -> Pictures.File?) -> String {
         var o = HTMLWriter.Options()
         o.isRich = true; o.usesHTML = options.usesHTML; o.loadsWeb = options.loadsWeb
-        var known: [String: String?] = [:]
+        var known: [String: String?] = [:], left = options.mostPictures
+        func fits(_ s: String?) -> String? { guard let s, s.utf8.count <= left else { return nil }; left -= s.utf8.count; return s }
         let body = HTMLWriter.write(text, paper, o) { a in
-            if let k = known[a] { return k }
+            if let k = known[a] { return fits(k) }
             let s = picture(a).map { "data:\($0.mime);base64,\($0.data.base64EncodedString())" }
             known[a] = .some(s)
-            return s
+            return fits(s)
         }
         // With HTML of the user's own the page may hold anything the user wants; otherwise it can load and run nothing
         let rule = options.usesHTML ? "" : "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:\(options.loadsWeb ? " https: http:" : ""); style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\">\n"
