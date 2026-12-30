@@ -180,6 +180,12 @@ import UniformTypeIdentifiers
         let now = rect(of: r.lowerBound).minY
         if atTop, abs(now - y) > 4 { scroll(to: now - 24) } else if !atTop { scrollRangeToVisible(NSRange(location: r.lowerBound, length: 0)) }
     }
+    /// macOS scrolls to the cursor when the width changes. A text that stands at its top stays there.
+    override func setFrameSize(_ new: NSSize) {
+        let isAtTop = new.width != frame.width && scroll.contentView.bounds.minY <= 1
+        super.setFrameSize(new)
+        if isAtTop, scroll.contentView.bounds.minY > 0 { scroll(to: 0) }
+    }
     func scroll(to y: Double) {
         let most = max(0, frame.height - scroll.contentView.bounds.height)
         scroll.contentView.scroll(to: NSPoint(x: 0, y: min(max(0, y), most)))

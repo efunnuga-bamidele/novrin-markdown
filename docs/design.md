@@ -46,7 +46,9 @@ The official test file of CommonMark was not used: it is a download. The tests a
 
 The document is a row of **top blocks**. At the start of a top block the parser knows nothing about what came before, so after an edit it reads again only from the block before the edit until it meets a start it already knew. Typing in a file of 5 MB therefore costs a few blocks, not 5 MB. When the change reaches further than 200,000 signs (a fence opened in the middle, say), the whole text is read again on a thread of its own, and until it is ready the old view stays.
 
-Colours in the editor are put only on what is seen. The preview replaces only the blocks that changed.
+Colours in the editor are put only on what is seen. The preview replaces only the blocks that changed; a long page that has to be made anew is built on a thread of its own, once the typing pauses, and handed over whole.
+
+Measured in the slower debug version, from the key to the finished screen, middle value: 6 ms in a short text; 18 to 22 ms in a file of 5 MB with the preview, 6 to 8 ms without; 6 ms beside a folder of 10,000 files, which is listed in about a second and searched in one to two. **Slow by nature** is one single line of many signs, because macOS lays out a whole line for every key: about 90 ms at 100,000 signs.
 
 ### Work has a limit too
 
@@ -73,8 +75,10 @@ A page style has fonts, sizes, colours and distances. The preview, the exported 
 
 ## Exports
 
+Nothing takes files from a server on the main thread, and a server that does not answer holds up only its own text. Pictures of one page may fill 600 MB of memory together; the rest are named only.
+
 - **HTML**: one file, everything inside, pictures from the folder too. No scripts. A rule in the page (Content-Security-Policy) forbids loading anything. Raw HTML is shown as text, web pictures become links; the user can choose to keep both as they are.
-- **PDF**: A4 or Letter. Lines, table rows and pictures are not cut; a heading stays with what follows; no single line of a paragraph is left alone at the edge of a page. Links work.
+- **PDF**: A4 or Letter. Lines, table rows and pictures are not cut; a heading stays with what follows; no single line of a paragraph is left alone at the edge of a page. Links work, and the headings are the outline in the side bar of the reader.
 - **Word**: paragraphs, headings, lists, tables, code, quotes, links, pictures and real footnotes, with styles that can be changed in Word. The file is written part by part as in Novrin Write.
 - **Formatted text** on the clipboard (RTF and HTML), and printing.
 

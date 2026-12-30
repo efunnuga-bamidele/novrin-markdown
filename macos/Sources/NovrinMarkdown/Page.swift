@@ -258,6 +258,12 @@ import MarkdownCore
         for (n, l) in lengths.enumerated() { if k < at + l, l > 0 { guard let s = span(n) else { return nil }; return (n, s.height > 0 ? min(max((y - s.top) / s.height, 0), 1) : 0) }; at += l }
         return nil
     }
+    /// macOS scrolls to the cursor when the width changes. A text that stands at its top stays there.
+    override func setFrameSize(_ new: NSSize) {
+        let isAtTop = new.width != frame.width && scroll.contentView.bounds.minY <= 1
+        super.setFrameSize(new)
+        if isAtTop, scroll.contentView.bounds.minY > 0 { scroll(to: 0) }
+    }
     func scroll(to y: Double) {
         let most = max(0, frame.height - scroll.contentView.bounds.height)
         scroll.contentView.scroll(to: NSPoint(x: 0, y: min(max(0, y), most)))

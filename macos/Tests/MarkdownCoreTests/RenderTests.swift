@@ -65,6 +65,11 @@ import Testing
         #expect(c.contains("1056word:let"), "\(c)")
         #expect(paint("[a](b)").contains("64:a"))
     }
+    /// Tables stand in letters of equal width, so that their lines meet.
+    @Test func tables() {
+        let t = paint("a\n\n| a | b |\n| - | - |\n| c | d |\n\nb\n")
+        #expect(t.contains { $0.hasPrefix("2048") && $0.contains("| c | d |") } && !t.contains { $0.hasPrefix("2048") && $0.hasSuffix(":a\n") }, "\(t)")
+    }
     /// Spots never leave the block, whatever the text.
     @Test func anyText() {
         var dice = Dice(21)

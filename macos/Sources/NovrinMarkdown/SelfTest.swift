@@ -353,6 +353,7 @@ import PDFKit
             await m.open([g.appendingPathComponent("Garden year.md")])
             guard let d = m.current else { return }
             await d.page.caughtUp()
+            say("both sides begin at the very top", d.editor.scroll.contentView.bounds.minY == 0 && d.page.scroll.contentView.bounds.minY == 0, "\(d.editor.scroll.contentView.bounds.minY) \(d.page.scroll.contentView.bounds.minY)")
             let s = d.page.string_ as String
             say("the page shows the text without its signs", s.contains("forty-two gardens") && !s.contains("**") && !s.contains("| ---"))
             say("a picture beside the text is shown", s.contains("\u{FFFC}"))
